@@ -1,42 +1,47 @@
+pub mod dialogs;
 pub mod macos;
+pub mod model;
+pub mod snapshot;
+pub mod theme;
 pub mod tray;
 
-use crate::bash_bridge::{
-    build_create_args, build_delete_args, build_rename_args, spawn_script, BridgeEvent, LogStream,
-    OutputLine,
-};
+use crate::bash_bridge::{spawn_script, BridgeEvent, LogStream, OutputLine};
 use crate::config::{
     load_config, resolve_config_path, save_config_pointer, write_starter_config, ConfigState,
     ConfigWatcher,
 };
-use crate::discovery::{scan_all_repos, sort_worktrees, RepoSnapshot, SortOrder, WorktreeEntry};
+use crate::discovery::{relative_time, scan_all_repos, RepoSnapshot, SortOrder, WorktreeEntry};
+use crate::gui::dialogs::{CheckResult, CreateDlg, DeleteDlg, Dialog, DialogOutcome, RenameDlg};
+use crate::gui::model::{
+    ahead_phrase, group_tasks, parse_check_line, plural, pretty_path, sort_tasks, status_phrase,
+    TaskGroup,
+};
+use crate::gui::theme::{
+    dim, faint, hairline, icon_button, paint_icon, pill, status_dot, Btn, Icon, Tone, ACCENT,
+    BG, BORDER, BORDER_HI, DANGER, INFO, SIZE_BODY, SIZE_SMALL, SIZE_TASK, SURFACE, SURFACE_HI,
+    SURFACE_LO, TEXT, TEXT_DIM, TEXT_FAINT, WARN,
+};
 use crate::gui::tray::{TrayAction, TrayHandle};
-use eframe::egui::{self, Color32, CornerRadius, Key, Modifiers, RichText, Stroke, Vec2};
-use std::collections::HashSet;
+use eframe::egui::{
+    self, pos2, vec2, Align, Color32, CornerRadius, FontId, Key, Layout, Margin, Modifiers,
+    PopupCloseBehavior, Rect, RichText, Sense, Shape, Stroke, Ui,
+};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::thread;
+use std::time::Duration;
 
-// Ghostty-inspired dark minimal palette
-const BG_PANEL: Color32 = Color32::from_rgb(20, 22, 28);
-const BG_CARD: Color32 = Color32::from_rgb(28, 31, 40);
-const BG_DRAWER: Color32 = Color32::from_rgb(14, 16, 21);
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(48, 53, 66);
-const ACCENT_MINT: Color32 = Color32::from_rgb(110, 231, 183);
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(232, 236, 244);
-const TEXT_MUTED: Color32 = Color32::from_rgb(142, 150, 168);
-const BADGE_AMBER: Color32 = Color32::from_rgb(251, 191, 36);
-const BADGE_ORANGE: Color32 = Color32::from_rgb(251, 146, 60);
-const BADGE_BLUE: Color32 = Color32::from_rgb(96, 165, 250);
-const BADGE_RED: Color32 = Color32::from_rgb(248, 113, 113);
+const MENU_W: f32 = 26.0 + 8.0 + 2.0;
+const WINDOW_RADIUS: u8 = 12;
 
 pub fn run_gui(start_visible: bool) -> eframe::Result<()> {
     let viewport = egui::ViewportBuilder::default()
         .with_title("Twigly")
         .with_decorations(false)
+        .with_transparent(true)
         .with_visible(start_visible)
-        .with_inner_size([900.0, 640.0])
-        .with_min_inner_size([680.0, 460.0])
+        .with_inner_size([760.0, 700.0])
+        .with_min_inner_size([560.0, 420.0])
         .with_resizable(true);
 
     let options = eframe::NativeOptions {
@@ -48,93 +53,88 @@ pub fn run_gui(start_visible: bool) -> eframe::Result<()> {
         "Twigly",
         options,
         Box::new(move |cc| {
-            configure_style(&cc.egui_ctx);
+            theme::install(&cc.egui_ctx);
             Ok(Box::new(TwiglyApp::new(cc.egui_ctx.clone(), start_visible)))
         }),
     )
 }
 
-fn configure_style(ctx: &egui::Context) {
-    let mut style = (*ctx.style()).clone();
-    style.visuals = egui::Visuals::dark();
-    style.visuals.panel_fill = BG_PANEL;
-    style.visuals.window_fill = BG_CARD;
-    style.visuals.window_stroke = Stroke::new(1.0, BORDER_SUBTLE);
-    style.visuals.window_corner_radius = CornerRadius::same(8);
-    style.visuals.widgets.noninteractive.bg_fill = BG_CARD;
-    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
-    style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(36, 40, 52);
-    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(48, 54, 70);
-    style.visuals.widgets.active.bg_fill = Color32::from_rgb(58, 66, 86);
-    style.visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(110, 231, 183, 45);
-    style.visuals.selection.stroke = Stroke::new(1.0, ACCENT_MINT);
-    ctx.set_style(style);
+/// Something the user asked for while a view was being drawn; applied after
+/// drawing so views can borrow app state immutably.
+enum Intent {
+    NewTask,
+    AddToTask { name: String, repo: String, folder: Option<PathBuf> },
+    Rename(TaskGroup),
+    Delete { task: TaskGroup, only: Option<WorktreeEntry> },
+    Reveal(PathBuf),
+    Terminal(PathBuf),
+    Copy(String),
+    OpenConfig,
+    RevealConfig,
+    CopyConfigPath,
+    ReloadConfig,
+    LinkConfig,
+    CreateStarterConfig,
+    Refresh,
+    Hide,
+    Quit,
+    ClearSearch,
 }
 
-#[derive(Debug, Clone)]
-struct CreateModal {
-    name: String,
-    base_override: String,
-    fetch_first: bool,
-    selected_repos: HashSet<String>,
-    preflight_lines: Vec<OutputLine>,
-    preflight_exit: Option<i32>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StatusTone {
+    Ok,
+    Err,
+    Info,
 }
 
-#[derive(Debug, Clone)]
-struct RenameModal {
-    entry: WorktreeEntry,
-    new_name: String,
-    mode: String, // "sync" | "branch-only" | "folder-only"
-    apply_all_matching: bool,
-    preflight_lines: Vec<OutputLine>,
-    preflight_exit: Option<i32>,
+struct Status {
+    text: String,
+    tone: StatusTone,
 }
 
-#[derive(Debug, Clone)]
-struct DeleteModal {
-    entry: WorktreeEntry,
-    apply_all_matching: bool,
-    use_stash: bool,
-    stash_msg: String,
-    delete_branch: bool,
-    force: bool,
-    preflight_lines: Vec<OutputLine>,
-    preflight_exit: Option<i32>,
-}
-
-enum ActiveModal {
-    Create(CreateModal),
-    Rename(RenameModal),
-    Delete(DeleteModal),
-}
-
-struct RunningJob {
+struct ActionJob {
     rx: Receiver<BridgeEvent>,
-    is_preflight: bool,
+    running_label: String,
+    success_label: String,
+    lines: Vec<OutputLine>,
+}
+
+struct PreflightJob {
+    rx: Receiver<BridgeEvent>,
+    args: Vec<String>,
+    lines: Vec<OutputLine>,
 }
 
 struct TwiglyApp {
     window_visible: bool,
+    was_focused: bool,
     tray: Option<TrayHandle>,
     config_state: ConfigState,
     config_watcher: Option<ConfigWatcher>,
+
     snapshots: Vec<RepoSnapshot>,
+    tasks: Vec<TaskGroup>,
     scan_rx: Option<Receiver<Vec<RepoSnapshot>>>,
     is_scanning: bool,
+    has_scanned: bool,
 
-    // Filters & sorting
-    search_query: String,
+    search: String,
+    focus_search: bool,
     sort_order: SortOrder,
-    dirty_only: bool,
-    repo_filter: HashSet<String>,
+    changes_only: bool,
+    show_repos: bool,
 
-    // Active modal & bash execution
-    modal: Option<ActiveModal>,
-    running_job: Option<RunningJob>,
-    bash_log: Vec<OutputLine>,
-    drawer_open: bool,
-    status_toast: Option<String>,
+    dialog: Option<Dialog>,
+    action: Option<ActionJob>,
+    preflight: Option<PreflightJob>,
+
+    log: Vec<OutputLine>,
+    log_open: bool,
+    status: Option<Status>,
+
+    snap: Option<snapshot::Snapshotter>,
+    snap_scene_done: bool,
 }
 
 impl TwiglyApp {
@@ -153,42 +153,59 @@ impl TwiglyApp {
 
         let mut app = Self {
             window_visible: start_visible,
+            was_focused: false,
             tray,
             config_state,
             config_watcher,
             snapshots: Vec::new(),
+            tasks: Vec::new(),
             scan_rx: None,
             is_scanning: false,
-            search_query: String::new(),
+            has_scanned: false,
+            search: String::new(),
+            focus_search: false,
             sort_order: SortOrder::LastCommitDesc,
-            dirty_only: false,
-            repo_filter: HashSet::new(),
-            modal: None,
-            running_job: None,
-            bash_log: Vec::new(),
-            drawer_open: true,
-            status_toast: None,
+            changes_only: false,
+            show_repos: false,
+            dialog: None,
+            action: None,
+            preflight: None,
+            log: Vec::new(),
+            log_open: false,
+            status: None,
+            snap: snapshot::Snapshotter::from_env(),
+            snap_scene_done: false,
         };
-
         app.trigger_scan(&ctx);
         app
     }
 
-    fn reload_config(&mut self, ctx: &egui::Context) {
+    // -----------------------------------------------------------------------
+    // Background work
+    // -----------------------------------------------------------------------
+
+    fn reload_config(&mut self, ctx: &egui::Context, announce: bool) {
         let path = resolve_config_path();
         self.config_state = load_config(&path);
         self.config_watcher = ConfigWatcher::watch(&path).ok();
-        self.status_toast = Some(format!("Reloaded {}", path.display()));
+        if announce {
+            self.set_status(StatusTone::Info, "Config reloaded");
+        }
         self.trigger_scan(ctx);
     }
 
     fn trigger_scan(&mut self, ctx: &egui::Context) {
         let Some(cfg) = self.config_state.config().cloned() else {
             self.snapshots.clear();
+            self.tasks.clear();
             return;
         };
         if cfg.repos.is_empty() {
             self.snapshots.clear();
+            self.tasks.clear();
+            return;
+        }
+        if self.is_scanning {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -202,12 +219,20 @@ impl TwiglyApp {
         });
     }
 
+    fn set_status(&mut self, tone: StatusTone, text: impl Into<String>) {
+        self.status = Some(Status {
+            text: text.into(),
+            tone,
+        });
+    }
+
     fn set_visible(&mut self, ctx: &egui::Context, visible: bool) {
         self.window_visible = visible;
         if visible {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             macos::activate_app();
+            self.trigger_scan(ctx);
         } else {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             macos::hide_app();
@@ -215,7 +240,6 @@ impl TwiglyApp {
     }
 
     fn poll_background(&mut self, ctx: &egui::Context) {
-        // 1. Tray icon & menu events
         let mut actions = Vec::new();
         if let Some(tray) = &self.tray {
             while let Ok(a) = tray.rx.try_recv() {
@@ -226,13 +250,12 @@ impl TwiglyApp {
             match action {
                 TrayAction::ToggleWindow => self.set_visible(ctx, !self.window_visible),
                 TrayAction::ShowWindow => self.set_visible(ctx, true),
-                TrayAction::ReloadConfig => self.reload_config(ctx),
+                TrayAction::ReloadConfig => self.reload_config(ctx, true),
                 TrayAction::OpenConfig => macos::open_in_default_editor(self.config_state.path()),
                 TrayAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             }
         }
 
-        // 2. External TOML file watcher
         let mut config_changed = false;
         if let Some(watcher) = &self.config_watcher {
             while watcher.rx.try_recv().is_ok() {
@@ -240,1153 +263,1254 @@ impl TwiglyApp {
             }
         }
         if config_changed {
-            self.reload_config(ctx);
+            self.reload_config(ctx, true);
         }
 
-        // 3. Worktree scanner results
+        // Re-scan whenever the window regains focus so statuses stay fresh.
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.was_focused && self.has_scanned {
+            self.trigger_scan(ctx);
+        }
+        self.was_focused = focused;
+
         if let Some(rx) = &self.scan_rx {
             if let Ok(snaps) = rx.try_recv() {
+                self.tasks = group_tasks(&snaps);
                 self.snapshots = snaps;
                 self.is_scanning = false;
+                self.has_scanned = true;
                 self.scan_rx = None;
             }
         }
 
-        // 4. Streaming Bash job output
-        let mut finished: Option<(i32, bool, bool)> = None;
-        if let Some(job) = &self.running_job {
+        // Preflight (read-only) job → feeds the open dialog's checks.
+        let mut preflight_done: Option<(Vec<String>, CheckResult)> = None;
+        if let Some(job) = &mut self.preflight {
             while let Ok(ev) = job.rx.try_recv() {
                 match ev {
-                    BridgeEvent::Line(line) => {
-                        if job.is_preflight {
-                            match &mut self.modal {
-                                Some(ActiveModal::Create(m)) => m.preflight_lines.push(line.clone()),
-                                Some(ActiveModal::Rename(m)) => m.preflight_lines.push(line.clone()),
-                                Some(ActiveModal::Delete(m)) => m.preflight_lines.push(line.clone()),
-                                None => {}
-                            }
-                        }
-                        self.bash_log.push(line);
-                        if self.bash_log.len() > 1500 {
-                            let drain = self.bash_log.len() - 1000;
-                            self.bash_log.drain(0..drain);
-                        }
-                    }
-                    BridgeEvent::Finished {
-                        exit_code,
-                        refresh_needed,
-                    } => {
-                        finished = Some((exit_code, refresh_needed, job.is_preflight));
+                    BridgeEvent::Line(l) => job.lines.push(l),
+                    BridgeEvent::Finished { exit_code } => {
+                        let lines = job
+                            .lines
+                            .iter()
+                            .filter_map(|l| parse_check_line(&l.text))
+                            .collect();
+                        preflight_done = Some((
+                            job.args.clone(),
+                            CheckResult {
+                                lines,
+                                exit: exit_code,
+                            },
+                        ));
                     }
                 }
             }
         }
-        if let Some((exit_code, refresh_needed, is_preflight)) = finished {
-            self.running_job = None;
-            if is_preflight {
-                match &mut self.modal {
-                    Some(ActiveModal::Create(m)) => m.preflight_exit = Some(exit_code),
-                    Some(ActiveModal::Rename(m)) => m.preflight_exit = Some(exit_code),
-                    Some(ActiveModal::Delete(m)) => m.preflight_exit = Some(exit_code),
-                    None => {}
+        if let Some((args, mut result)) = preflight_done {
+            self.preflight = None;
+            let bases = model::path_bases(&self.message_bases());
+            for l in &mut result.lines {
+                l.message = model::shorten_paths(&l.message, &bases);
+            }
+            if let Some(d) = &mut self.dialog {
+                d.checks_mut().deliver(&args, result);
+            }
+        }
+
+        // Mutating job → activity log + status bar.
+        let mut action_done: Option<i32> = None;
+        if let Some(job) = &mut self.action {
+            while let Ok(ev) = job.rx.try_recv() {
+                match ev {
+                    BridgeEvent::Line(l) => {
+                        job.lines.push(l.clone());
+                        self.log.push(l);
+                    }
+                    BridgeEvent::Finished { exit_code } => action_done = Some(exit_code),
                 }
+            }
+            if self.log.len() > 2000 {
+                let drain = self.log.len() - 1500;
+                self.log.drain(0..drain);
+            }
+        }
+        if let Some(exit_code) = action_done {
+            let job = self.action.take().expect("action job present");
+            if exit_code == 0 {
+                self.dialog = None;
+                self.set_status(StatusTone::Ok, job.success_label);
             } else {
-                if exit_code == 0 {
-                    self.modal = None;
-                    self.status_toast = Some("Operation completed successfully".to_string());
-                } else {
-                    self.status_toast = Some(format!("Command exited with code {exit_code}"));
-                }
-                if refresh_needed {
-                    self.trigger_scan(ctx);
+                let bases = model::path_bases(&self.message_bases());
+                let problems: Vec<_> = job
+                    .lines
+                    .iter()
+                    .filter_map(|l| parse_check_line(&l.text))
+                    .map(|mut c| {
+                        c.message = model::shorten_paths(&c.message, &bases);
+                        c
+                    })
+                    .filter(|c| {
+                        matches!(
+                            c.level,
+                            model::CheckLevel::Block | model::CheckLevel::Error
+                        )
+                    })
+                    .collect();
+                let first = problems
+                    .first()
+                    .map(|c| c.message.clone())
+                    .unwrap_or_else(|| format!("exit code {exit_code}"));
+                self.set_status(StatusTone::Err, format!("Failed: {first}"));
+                match &mut self.dialog {
+                    Some(d) => d.set_failure(problems),
+                    None => self.log_open = true,
                 }
             }
-        }
-    }
-
-    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let cmd_w = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::W));
-        if cmd_w {
-            self.set_visible(ctx, false);
-            return;
-        }
-
-        let cmd_r = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::R));
-        if cmd_r {
             self.trigger_scan(ctx);
         }
+    }
 
-        let cmd_n = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N));
-        if cmd_n && self.modal.is_none() && self.running_job.is_none() {
-            self.open_create_modal();
+    /// Directories whose prefix is hidden in script messages (worktree base and
+    /// the parent of every task folder).
+    fn message_bases(&self) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Some(cfg) = self.config_state.config() {
+            dirs.push(cfg.expanded_worktree_base());
         }
+        for t in &self.tasks {
+            if let Some(parent) = t.folder.as_deref().and_then(|f| f.parent()) {
+                dirs.push(parent.to_path_buf());
+            }
+        }
+        dirs
+    }
 
-        let esc = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        if esc {
-            if self.modal.is_some() {
-                self.modal = None;
-            } else {
-                self.set_visible(ctx, false);
+    fn launch_preflight(&mut self, ctx: &egui::Context) {
+        if self.preflight.is_some() {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let Some(d) = &mut self.dialog else { return };
+        let checks = d.checks_mut();
+        match checks.wants_launch(now) {
+            Some(args) => {
+                checks.in_flight = Some(args.clone());
+                let ctx_clone = ctx.clone();
+                let rx = spawn_script(args.clone(), move || ctx_clone.request_repaint());
+                self.preflight = Some(PreflightJob {
+                    rx,
+                    args,
+                    lines: Vec::new(),
+                });
+            }
+            None => {
+                if checks.is_pending() {
+                    ctx.request_repaint_after(Duration::from_millis(120));
+                }
             }
         }
     }
 
-    fn launch_bash(&mut self, ctx: &egui::Context, args: Vec<String>, is_preflight: bool) {
-        if self.running_job.is_some() {
+    fn launch_action(&mut self, ctx: &egui::Context, args: Vec<String>, running: String, success: String) {
+        if self.action.is_some() {
             return;
-        }
-        self.drawer_open = true;
-        if is_preflight {
-            match &mut self.modal {
-                Some(ActiveModal::Create(m)) => {
-                    m.preflight_lines.clear();
-                    m.preflight_exit = None;
-                }
-                Some(ActiveModal::Rename(m)) => {
-                    m.preflight_lines.clear();
-                    m.preflight_exit = None;
-                }
-                Some(ActiveModal::Delete(m)) => {
-                    m.preflight_lines.clear();
-                    m.preflight_exit = None;
-                }
-                None => {}
-            }
         }
         let ctx_clone = ctx.clone();
-        let rx = spawn_script(args, !is_preflight, move || {
-            ctx_clone.request_repaint();
+        let rx = spawn_script(args, move || ctx_clone.request_repaint());
+        self.status = None;
+        self.action = Some(ActionJob {
+            rx,
+            running_label: running,
+            success_label: success,
+            lines: Vec::new(),
         });
-        self.running_job = Some(RunningJob { rx, is_preflight });
     }
 
-    fn open_create_modal(&mut self) {
-        let Some(cfg) = self.config_state.config() else {
-            return;
-        };
-        let selected_repos: HashSet<String> = cfg.repos.iter().map(|r| r.name.clone()).collect();
-        self.modal = Some(ActiveModal::Create(CreateModal {
-            name: String::new(),
-            base_override: String::new(),
-            fetch_first: cfg.fetch_on_create,
-            selected_repos,
-            preflight_lines: Vec::new(),
-            preflight_exit: None,
-        }));
-    }
-
-    fn matching_roots_for_name(&self, branch_or_name: &str) -> Vec<PathBuf> {
-        matching_roots_in_snapshots(&self.snapshots, branch_or_name)
-    }
-
-    fn render_header(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let title_resp = ui
-                .add(
-                    egui::Label::new(
-                        RichText::new("Twigly")
-                            .size(16.0)
-                            .strong()
-                            .color(ACCENT_MINT),
-                    )
-                    .sense(egui::Sense::drag()),
-                );
-            let sub_resp = ui
-                .add(
-                    egui::Label::new(
-                        RichText::new("multi-repo worktrees")
-                            .size(11.5)
-                            .color(TEXT_MUTED),
-                    )
-                    .sense(egui::Sense::drag()),
-                );
-            if title_resp.drag_started() || sub_resp.drag_started() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) -> Vec<Intent> {
+        let mut out = Vec::new();
+        ctx.input_mut(|i| {
+            if i.consume_key(Modifiers::COMMAND, Key::W) {
+                out.push(Intent::Hide);
             }
+            if i.consume_key(Modifiers::COMMAND, Key::Q) {
+                out.push(Intent::Quit);
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::R) {
+                out.push(Intent::Refresh);
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::N) {
+                out.push(Intent::NewTask);
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::F) {
+                self.focus_search = true;
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::L) {
+                self.log_open = !self.log_open;
+            }
+        });
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new("Esc / ⌘W to hide")
-                        .size(10.5)
-                        .color(TEXT_MUTED),
-                );
-                ui.separator();
+        let popup_open = ctx.memory(|m| m.any_popup_open());
+        if !popup_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if self.dialog.is_some() {
+                self.dialog = None;
+            } else if !self.search.is_empty() {
+                self.search.clear();
+            } else {
+                out.push(Intent::Hide);
+            }
+        }
+        out
+    }
 
-                let toml_path = self.config_state.path().to_path_buf();
-                if ui
-                    .button("Copy TOML Path")
-                    .on_hover_text(format!("Copy {}", toml_path.display()))
-                    .clicked()
+    fn apply(&mut self, ctx: &egui::Context, intent: Intent) {
+        match intent {
+            Intent::NewTask => {
+                if self.dialog.is_none() {
+                    if let Some(cfg) = self.config_state.config() {
+                        if !cfg.repos.is_empty() {
+                            let mut d = CreateDlg::new(cfg);
+                            d.existing = self.tasks.iter().map(|t| t.name.clone()).collect();
+                            self.dialog = Some(Dialog::Create(d));
+                        }
+                    }
+                }
+            }
+            Intent::AddToTask { name, repo, folder } => {
+                if let Some(cfg) = self.config_state.config() {
+                    self.dialog = Some(Dialog::Create(CreateDlg::add_to_task(cfg, name, repo, folder)));
+                }
+            }
+            Intent::Rename(task) => self.dialog = Some(Dialog::Rename(RenameDlg::new(task))),
+            Intent::Delete { task, only } => {
+                self.dialog = Some(Dialog::Delete(DeleteDlg::new(task, only)))
+            }
+            Intent::Reveal(p) => macos::reveal_in_finder(&p),
+            Intent::Terminal(p) => macos::open_in_terminal(&p),
+            Intent::Copy(text) => {
+                macos::copy_to_clipboard(&text);
+                self.set_status(StatusTone::Info, format!("Copied {text}"));
+            }
+            Intent::OpenConfig => macos::open_in_default_editor(self.config_state.path()),
+            Intent::RevealConfig => macos::reveal_in_finder(self.config_state.path()),
+            Intent::CopyConfigPath => {
+                let p = self.config_state.path().to_string_lossy().to_string();
+                macos::copy_to_clipboard(&p);
+                self.set_status(StatusTone::Info, format!("Copied {p}"));
+            }
+            Intent::ReloadConfig => self.reload_config(ctx, true),
+            Intent::LinkConfig => {
+                if let Some(picked) = rfd::FileDialog::new()
+                    .add_filter("TOML", &["toml"])
+                    .pick_file()
                 {
-                    macos::copy_to_clipboard(&toml_path.to_string_lossy());
-                    self.status_toast = Some(format!("Copied {}", toml_path.display()));
+                    match save_config_pointer(&picked) {
+                        Ok(()) => self.reload_config(ctx, true),
+                        Err(e) => self.set_status(StatusTone::Err, format!("{e}")),
+                    }
                 }
-
-                if ui
-                    .button("Open TOML")
-                    .on_hover_text(toml_path.to_string_lossy())
-                    .clicked()
-                {
-                    macos::open_in_default_editor(&toml_path);
-                    self.status_toast = Some(format!("Opened {}", toml_path.display()));
+            }
+            Intent::CreateStarterConfig => {
+                let path = self.config_state.path().to_path_buf();
+                match write_starter_config(&path) {
+                    Ok(()) => {
+                        macos::open_in_default_editor(&path);
+                        self.reload_config(ctx, false);
+                        self.set_status(StatusTone::Ok, format!("Created {}", pretty_path(&path)));
+                    }
+                    Err(e) => self.set_status(StatusTone::Err, format!("{e}")),
                 }
+            }
+            Intent::Refresh => self.trigger_scan(ctx),
+            Intent::Hide => self.set_visible(ctx, false),
+            Intent::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Intent::ClearSearch => self.search.clear(),
+        }
+    }
 
-                let refresh_label = if self.is_scanning { "Scanning..." } else { "Refresh" };
-                if ui.add_enabled(!self.is_scanning, egui::Button::new(refresh_label)).clicked() {
-                    self.trigger_scan(ctx);
+    // -----------------------------------------------------------------------
+    // Views
+    // -----------------------------------------------------------------------
+
+    fn header(&self, ui: &mut Ui, out: &mut Vec<Intent>) {
+        // The whole header strip drags the window; widgets added afterwards sit
+        // on top of it and receive their own clicks.
+        let strip = ui.max_rect();
+        let drag = ui.interact(strip, ui.id().with("window_drag"), Sense::click_and_drag());
+        if drag.drag_started() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+
+        ui.horizontal(|ui| {
+            ui.set_min_height(30.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icon_button(ui, Icon::Close, "Hide window (Esc)").clicked() {
+                    out.push(Intent::Hide);
                 }
-
+                more_menu(ui, "app_menu", "More", |ui| {
+                    if menu_item(ui, "Open config file", TEXT) {
+                        out.push(Intent::OpenConfig);
+                    }
+                    if menu_item(ui, "Show config in Finder", TEXT) {
+                        out.push(Intent::RevealConfig);
+                    }
+                    if menu_item(ui, "Copy config path", TEXT) {
+                        out.push(Intent::CopyConfigPath);
+                    }
+                    if menu_item(ui, "Reload config", TEXT) {
+                        out.push(Intent::ReloadConfig);
+                    }
+                    if menu_item(ui, "Use a different config file…", TEXT) {
+                        out.push(Intent::LinkConfig);
+                    }
+                    menu_separator(ui);
+                    if menu_item(ui, "Quit Twigly", TEXT) {
+                        out.push(Intent::Quit);
+                    }
+                });
+                if self.is_scanning {
+                    let (rect, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+                    egui::Spinner::new()
+                        .size(13.0)
+                        .color(TEXT_DIM)
+                        .paint_at(ui, Rect::from_center_size(rect.center(), vec2(13.0, 13.0)));
+                } else if icon_button(ui, Icon::Refresh, "Refresh (⌘R)").clicked() {
+                    out.push(Intent::Refresh);
+                }
+                ui.add_space(4.0);
                 let can_create = matches!(self.config_state, ConfigState::Loaded { .. });
                 if ui
-                    .add_enabled(
-                        can_create && self.running_job.is_none(),
-                        egui::Button::new(RichText::new("+ New Worktree").color(Color32::BLACK).strong())
-                            .fill(ACCENT_MINT),
-                    )
+                    .add(Btn::new("New task", Tone::Primary).icon(Icon::Plus).enabled(can_create))
+                    .on_hover_text("Create a worktree in each repo (⌘N)")
                     .clicked()
                 {
-                    self.open_create_modal();
+                    out.push(Intent::NewTask);
                 }
+                ui.add_space(8.0);
 
-                // Only the remaining empty spacer between the title and buttons is draggable
-                let spacer = ui.allocate_response(
-                    Vec2::new(ui.available_width().max(0.0), 22.0),
-                    egui::Sense::drag(),
-                );
-                if spacer.drag_started() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
+                // Title + summary take whatever room is left, truncating if needed.
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    paint_logo(ui);
+                    ui.add(egui::Label::new(RichText::new("Twigly").size(16.0).color(TEXT).strong()).selectable(false));
+                    if let Some(cfg) = self.config_state.config() {
+                        let summary = format!(
+                            "{} {} · {} {} · {}",
+                            self.tasks.len(),
+                            plural(self.tasks.len(), "task", "tasks"),
+                            cfg.repos.len(),
+                            plural(cfg.repos.len(), "repo", "repos"),
+                            pretty_path(&cfg.expanded_worktree_base())
+                        );
+                        ui.add(egui::Label::new(faint(summary)).truncate().selectable(false));
+                    }
+                });
             });
         });
     }
 
-    fn render_config_alert(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) -> bool {
-        match &self.config_state {
-            ConfigState::Loaded { .. } => return false,
-            ConfigState::Missing { path } => {
-                let path = path.clone();
-                egui::Frame::NONE
-                    .fill(Color32::from_rgb(45, 35, 22))
-                    .stroke(Stroke::new(1.0, BADGE_AMBER))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(12.0)
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new("No twigly.toml found — let's set up your repositories")
-                                .strong()
-                                .color(BADGE_AMBER),
+    fn toolbar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let controls_w = 250.0;
+            let search_w = (ui.available_width() - controls_w).max(160.0);
+            egui::Frame::NONE
+                .fill(SURFACE_LO)
+                .stroke(Stroke::new(1.0, BORDER))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.set_width(search_w - 18.0);
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(14.0, 20.0), Sense::hover());
+                        paint_icon(ui.painter(), Icon::Search, r.center(), 12.0, TEXT_FAINT);
+                        let clear_w = if self.search.is_empty() { 0.0 } else { 22.0 };
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.search)
+                                .frame(false)
+                                .hint_text(RichText::new("Search tasks, repos, commits").color(TEXT_FAINT))
+                                .font(FontId::proportional(SIZE_BODY))
+                                .desired_width(ui.available_width() - clear_w)
+                                .margin(Margin::symmetric(2, 2)),
                         );
-                        ui.label(
-                            RichText::new(format!("Expected at: {}", path.display()))
-                                .size(11.5)
-                                .color(TEXT_MUTED),
-                        );
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("Create Starter TOML (with commented examples)").clicked() {
-                                if let Err(e) = write_starter_config(&path) {
-                                    self.status_toast = Some(format!("Error: {e}"));
-                                } else {
-                                    macos::copy_to_clipboard(&path.to_string_lossy());
-                                    macos::open_in_default_editor(&path);
-                                    self.reload_config(ctx);
-                                    self.status_toast = Some(format!(
-                                        "Created & copied path: {}",
-                                        path.display()
-                                    ));
-                                }
-                            }
-                            if ui.button("Copy Path").clicked() {
-                                macos::copy_to_clipboard(&path.to_string_lossy());
-                                self.status_toast = Some(format!("Copied {}", path.display()));
-                            }
-                            if ui.button("Link External TOML...").clicked() {
-                                if let Some(picked) = rfd::FileDialog::new()
-                                    .add_filter("TOML", &["toml"])
-                                    .pick_file()
-                                {
-                                    if let Err(e) = save_config_pointer(&picked) {
-                                        self.status_toast = Some(format!("Error: {e}"));
-                                    } else {
-                                        self.reload_config(ctx);
-                                    }
-                                }
-                            }
-                        });
-                    });
-                true
-            }
-            ConfigState::EmptyRepos { path, .. } => {
-                let path = path.clone();
-                egui::Frame::NONE
-                    .fill(Color32::from_rgb(45, 35, 22))
-                    .stroke(Stroke::new(1.0, BADGE_AMBER))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(12.0)
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new("No repositories configured yet")
-                                .strong()
-                                .color(BADGE_AMBER),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "Uncomment or add at least one [[repos]] block in {}. Twigly will reload automatically on save.",
-                                path.display()
-                            ))
-                            .size(11.5)
-                            .color(TEXT_MUTED),
-                        );
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("Open twigly.toml").clicked() {
-                                macos::open_in_default_editor(&path);
-                            }
-                            if ui.button("Copy Path").clicked() {
-                                macos::copy_to_clipboard(&path.to_string_lossy());
-                                self.status_toast = Some(format!("Copied {}", path.display()));
-                            }
-                            if ui.button("Link Different External TOML...").clicked() {
-                                if let Some(picked) = rfd::FileDialog::new()
-                                    .add_filter("TOML", &["toml"])
-                                    .pick_file()
-                                {
-                                    if save_config_pointer(&picked).is_ok() {
-                                        self.reload_config(ctx);
-                                    }
-                                }
-                            }
-                        });
-                    });
-                true
-            }
-            ConfigState::Invalid { path, error } => {
-                let path = path.clone();
-                let error = error.clone();
-                egui::Frame::NONE
-                    .fill(Color32::from_rgb(52, 24, 28))
-                    .stroke(Stroke::new(1.0, BADGE_RED))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(12.0)
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("Invalid twigly.toml").strong().color(BADGE_RED));
-                        ui.label(RichText::new(error).monospace().size(11.0).color(TEXT_PRIMARY));
-                        ui.add_space(4.0);
-                        if ui.button("Open twigly.toml").clicked() {
-                            macos::open_in_default_editor(&path);
+                        if self.focus_search {
+                            resp.request_focus();
+                            self.focus_search = false;
+                        }
+                        if !self.search.is_empty()
+                            && theme::icon_button_sized(ui, Icon::Close, "Clear", 18.0, true).clicked()
+                        {
+                            self.search.clear();
                         }
                     });
-                true
-            }
-        }
-    }
-
-    fn render_filters(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.search_query)
-                    .hint_text("Filter worktrees, branches, commits...")
-                    .desired_width(260.0),
-            );
-
-            egui::ComboBox::from_id_salt("sort_order")
-                .selected_text(self.sort_order.label())
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut self.sort_order,
-                        SortOrder::LastCommitDesc,
-                        SortOrder::LastCommitDesc.label(),
-                    );
-                    ui.selectable_value(
-                        &mut self.sort_order,
-                        SortOrder::LastCommitAsc,
-                        SortOrder::LastCommitAsc.label(),
-                    );
-                    ui.selectable_value(
-                        &mut self.sort_order,
-                        SortOrder::NameAsc,
-                        SortOrder::NameAsc.label(),
-                    );
                 });
 
-            ui.toggle_value(&mut self.dirty_only, "Dirty / Staged only");
-
-            if let Some(cfg) = self.config_state.config() {
-                if cfg.repos.len() > 1 {
-                    ui.separator();
-                    for repo in &cfg.repos {
-                        let mut active = self.repo_filter.contains(&repo.name);
-                        if ui.toggle_value(&mut active, &repo.name).changed() {
-                            if active {
-                                self.repo_filter.insert(repo.name.clone());
-                            } else {
-                                self.repo_filter.remove(&repo.name);
-                            }
-                        }
-                    }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if chip(ui, "With changes", self.changes_only)
+                    .on_hover_text("Only show tasks with uncommitted changes")
+                    .clicked()
+                {
+                    self.changes_only = !self.changes_only;
                 }
-            }
+                egui::ComboBox::from_id_salt("sort_order")
+                    .selected_text(RichText::new(self.sort_order.label()).color(TEXT_DIM))
+                    .width(118.0)
+                    .show_ui(ui, |ui| {
+                        for order in [SortOrder::LastCommitDesc, SortOrder::LastCommitAsc, SortOrder::NameAsc] {
+                            ui.selectable_value(&mut self.sort_order, order, order.label());
+                        }
+                    });
+            });
         });
     }
 
-    fn render_worktree_list(&mut self, ui: &mut egui::Ui) {
-        let query = self.search_query.trim().to_lowercase();
-        let mut rename_req: Option<WorktreeEntry> = None;
-        let mut delete_req: Option<WorktreeEntry> = None;
+    fn task_list(&mut self, ui: &mut Ui, out: &mut Vec<Intent>) {
+        let query = self.search.trim().to_lowercase();
+        let mut visible: Vec<TaskGroup> = self
+            .tasks
+            .iter()
+            .filter(|t| t.matches(&query))
+            .filter(|t| !self.changes_only || t.has_changes())
+            .cloned()
+            .collect();
+        sort_tasks(&mut visible, self.sort_order);
 
+        let broken: Vec<RepoSnapshot> = self
+            .snapshots
+            .iter()
+            .filter(|s| s.error.is_some())
+            .cloned()
+            .collect();
+
+        let col = repo_col_width(ui, &self.snapshots);
         egui::ScrollArea::vertical()
-            .id_salt("worktree_list_scroll")
+            .id_salt("task_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for snap in &self.snapshots {
-                    if !self.repo_filter.is_empty() && !self.repo_filter.contains(&snap.repo_name) {
-                        continue;
-                    }
-
-                    let mut items: Vec<WorktreeEntry> = snap
-                        .worktrees
-                        .iter()
-                        .filter(|w| {
-                            if self.dirty_only && !w.is_dirty() {
-                                return false;
-                            }
-                            if query.is_empty() {
-                                return true;
-                            }
-                            w.display_name().to_lowercase().contains(&query)
-                                || w.folder_label.to_lowercase().contains(&query)
-                                || w.last_commit_msg.to_lowercase().contains(&query)
-                                || w.repo_name.to_lowercase().contains(&query)
-                        })
-                        .cloned()
-                        .collect();
-
-                    sort_worktrees(&mut items, self.sort_order);
-
-                    egui::Frame::NONE
-                        .fill(BG_CARD)
-                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(10.0)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(&snap.repo_name)
-                                        .strong()
-                                        .size(13.5)
-                                        .color(ACCENT_MINT),
-                                );
-                                ui.label(
-                                    RichText::new(snap.repo_root.to_string_lossy().as_ref())
-                                        .size(11.0)
-                                        .color(TEXT_MUTED),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            RichText::new(format!("{} worktree(s)", items.len()))
-                                                .size(11.0)
-                                                .color(TEXT_MUTED),
-                                        );
-                                    },
-                                );
-                            });
-
-                            if let Some(err) = &snap.error {
-                                ui.label(RichText::new(err).color(BADGE_RED).size(11.5));
-                            } else if items.is_empty() {
-                                ui.label(
-                                    RichText::new("No matching worktrees")
-                                        .size(11.5)
-                                        .color(TEXT_MUTED),
-                                );
-                            } else {
-                                ui.add_space(4.0);
-                                for wt in &items {
-                                    ui.separator();
-                                    ui.horizontal(|ui| {
-                                        ui.vertical(|ui| {
-                                            ui.horizontal(|ui| {
-                                                let title = wt.display_name();
-                                                ui.label(RichText::new(title).strong().size(13.0));
-                                                if wt.is_main {
-                                                    ui.label(
-                                                        RichText::new("ROOT")
-                                                            .size(10.0)
-                                                            .color(TEXT_MUTED),
-                                                    );
-                                                }
-                                                if wt.is_locked {
-                                                    ui.label(
-                                                        RichText::new("LOCKED")
-                                                            .size(10.0)
-                                                            .color(BADGE_RED),
-                                                    );
-                                                }
-                                                if wt.is_detached {
-                                                    ui.label(
-                                                        RichText::new(format!("DETACHED {}", wt.head_sha))
-                                                            .size(10.0)
-                                                            .color(BADGE_AMBER),
-                                                    );
-                                                }
-                                                if wt.is_prunable {
-                                                    ui.label(
-                                                        RichText::new("PRUNABLE")
-                                                            .size(10.0)
-                                                            .color(BADGE_ORANGE),
-                                                    );
-                                                }
-                                                ui.label(
-                                                    RichText::new(&wt.folder_label)
-                                                        .monospace()
-                                                        .size(11.0)
-                                                        .color(TEXT_MUTED),
-                                                );
-                                            });
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(wt.relative_time())
-                                                        .size(11.0)
-                                                        .color(ACCENT_MINT),
-                                                );
-                                                let msg = if wt.last_commit_msg.len() > 72 {
-                                                    format!("{}...", &wt.last_commit_msg[..72])
-                                                } else {
-                                                    wt.last_commit_msg.clone()
-                                                };
-                                                ui.label(
-                                                    RichText::new(msg)
-                                                        .size(11.5)
-                                                        .color(TEXT_MUTED),
-                                                );
-                                            });
-                                        });
-
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if !wt.is_main {
-                                                    if ui
-                                                        .add_enabled(
-                                                            self.running_job.is_none(),
-                                                            egui::Button::new(
-                                                                RichText::new("Delete")
-                                                                    .color(BADGE_RED)
-                                                                    .size(11.5),
-                                                            ),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        delete_req = Some(wt.clone());
-                                                    }
-                                                    if ui
-                                                        .add_enabled(
-                                                            self.running_job.is_none(),
-                                                            egui::Button::new(
-                                                                RichText::new("Rename / Move")
-                                                                    .size(11.5),
-                                                            ),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        rename_req = Some(wt.clone());
-                                                    }
-                                                }
-                                                if ui
-                                                    .small_button("Copy")
-                                                    .on_hover_text("Copy path to clipboard")
-                                                    .clicked()
-                                                {
-                                                    macos::copy_to_clipboard(
-                                                        &wt.path.to_string_lossy(),
-                                                    );
-                                                    self.status_toast = Some(format!(
-                                                        "Copied {}",
-                                                        wt.path.display()
-                                                    ));
-                                                }
-
-                                                // Status pills
-                                                if wt.untracked_count > 0 {
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "?{}",
-                                                            wt.untracked_count
-                                                        ))
-                                                        .monospace()
-                                                        .size(11.0)
-                                                        .color(BADGE_BLUE),
-                                                    );
-                                                }
-                                                if wt.unstaged_count > 0 {
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "~{}",
-                                                            wt.unstaged_count
-                                                        ))
-                                                        .monospace()
-                                                        .size(11.0)
-                                                        .color(BADGE_ORANGE),
-                                                    );
-                                                }
-                                                if wt.staged_count > 0 {
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "+{} staged",
-                                                            wt.staged_count
-                                                        ))
-                                                        .monospace()
-                                                        .size(11.0)
-                                                        .color(BADGE_AMBER),
-                                                    );
-                                                } else if !wt.is_dirty() {
-                                                    ui.label(
-                                                        RichText::new("clean")
-                                                            .monospace()
-                                                            .size(10.5)
-                                                            .color(ACCENT_MINT),
-                                                    );
-                                                }
-                                            },
-                                        );
-                                    });
-                                }
-                            }
-                        });
-                    ui.add_space(8.0);
-                }
-            });
-
-        if let Some(entry) = rename_req {
-            let current = entry.display_name().to_string();
-            let multi = self.matching_roots_for_name(&current).len() > 1;
-            self.modal = Some(ActiveModal::Rename(RenameModal {
-                entry,
-                new_name: current,
-                mode: "sync".to_string(),
-                apply_all_matching: multi,
-                preflight_lines: Vec::new(),
-                preflight_exit: None,
-            }));
-        }
-        if let Some(entry) = delete_req {
-            let current = entry.display_name().to_string();
-            let multi = self.matching_roots_for_name(&current).len() > 1;
-            let dirty = entry.is_dirty();
-            self.modal = Some(ActiveModal::Delete(DeleteModal {
-                entry,
-                apply_all_matching: multi,
-                use_stash: dirty,
-                stash_msg: format!("wip before removing {current}"),
-                delete_branch: false,
-                force: false,
-                preflight_lines: Vec::new(),
-                preflight_exit: None,
-            }));
-        }
-    }
-
-    fn render_bottom_drawer(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::NONE
-            .fill(BG_DRAWER)
-            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(8.0)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let toggle_lbl = if self.drawer_open {
-                        "▼ Bash Output"
-                    } else {
-                        "▶ Bash Output"
-                    };
-                    if ui.selectable_label(false, RichText::new(toggle_lbl).strong().size(11.5)).clicked() {
-                        self.drawer_open = !self.drawer_open;
-                    }
-                    if self.running_job.is_some() {
-                        ui.spinner();
-                        ui.label(RichText::new("Running twigly-wt.sh...").size(11.0).color(ACCENT_MINT));
-                    } else if let Some(toast) = &self.status_toast {
-                        ui.label(RichText::new(toast).size(11.0).color(TEXT_MUTED));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Clear").clicked() {
-                            self.bash_log.clear();
-                        }
-                        if ui.small_button("Copy Log").clicked() {
-                            let all = self
-                                .bash_log
-                                .iter()
-                                .map(|l| l.text.as_str())
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            macos::copy_to_clipboard(&all);
+                ui.add_space(2.0);
+                if !broken.is_empty() {
+                    banner(ui, WARN, |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} {} could not be read",
+                                broken.len(),
+                                plural(broken.len(), "repository", "repositories")
+                            ))
+                            .color(WARN),
+                        );
+                        for s in &broken {
+                            ui.label(dim(format!(
+                                "{} — {}",
+                                s.repo_name,
+                                s.error.clone().unwrap_or_default()
+                            )));
                         }
                     });
-                });
-
-                if self.drawer_open {
-                    ui.add_space(4.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("bash_output_scroll")
-                        .max_height(145.0)
-                        .min_scrolled_height(105.0)
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            if self.bash_log.is_empty() {
-                                ui.label(
-                                    RichText::new("Ready. Commands executed via twigly-wt.sh will stream here.")
-                                        .monospace()
-                                        .size(11.0)
-                                        .color(TEXT_MUTED),
-                                );
-                            } else {
-                                for line in &self.bash_log {
-                                    let color = line_color(line);
-                                    ui.label(RichText::new(&line.text).monospace().size(11.0).color(color));
-                                }
-                            }
-                        });
+                    ui.add_space(10.0);
                 }
+
+                if !self.has_scanned {
+                    ui.add_space(40.0);
+                    ui.vertical_centered(|ui| {
+                        ui.add(egui::Spinner::new().size(18.0).color(TEXT_DIM));
+                        ui.label(dim("Reading worktrees…"));
+                    });
+                } else if self.tasks.is_empty() {
+                    self.empty_state(ui, out);
+                } else if visible.is_empty() {
+                    ui.add_space(30.0);
+                    ui.vertical_centered(|ui| {
+                        let msg = if query.is_empty() {
+                            "No tasks have uncommitted changes".to_string()
+                        } else {
+                            format!("Nothing matches “{}”", self.search.trim())
+                        };
+                        ui.label(RichText::new(msg).color(TEXT_DIM));
+                        ui.add_space(6.0);
+                        if ui.add(Btn::new("Show all tasks", Tone::Secondary)).clicked() {
+                            out.push(Intent::ClearSearch);
+                            self.changes_only = false;
+                        }
+                    });
+                } else {
+                    for task in &visible {
+                        task_card(ui, task, col, out);
+                        ui.add_space(10.0);
+                    }
+                }
+
+                ui.add_space(6.0);
+                self.repos_section(ui, out);
+                ui.add_space(12.0);
             });
     }
 
-    fn render_modals(&mut self, ctx: &egui::Context) {
-        let Some(cfg) = self.config_state.config().cloned() else {
-            return;
-        };
-
-        let mut close_modal = false;
-        let mut launch_req: Option<(Vec<String>, bool)> = None;
-        let busy = self.running_job.is_some();
-
-        match &mut self.modal {
-            Some(ActiveModal::Create(m)) => {
-                egui::Window::new("Create Multi-Repo Worktree")
-                    .collapsible(false)
-                    .resizable(false)
-                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                    .default_width(520.0)
-                    .show(ctx, |ui| {
-                        ui.label("Worktree / Branch Name (e.g. WORKNAME-1234):");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut m.name)
-                                .hint_text("WORKNAME-1234")
-                                .desired_width(f32::INFINITY),
-                        );
-
-                        let dest_preview = cfg
-                            .expanded_worktree_base()
-                            .join(if m.name.trim().is_empty() { "<name>" } else { m.name.trim() });
-                        ui.label(
-                            RichText::new(format!("Destination: {}/<repo>", dest_preview.display()))
-                                .monospace()
-                                .size(11.0)
-                                .color(TEXT_MUTED),
-                        );
-
-                        ui.add_space(6.0);
-                        ui.label("Target Repositories:");
-                        ui.horizontal_wrapped(|ui| {
-                            for repo in &cfg.repos {
-                                let mut checked = m.selected_repos.contains(&repo.name);
-                                if ui.checkbox(&mut checked, &repo.name).changed() {
-                                    if checked {
-                                        m.selected_repos.insert(repo.name.clone());
-                                    } else {
-                                        m.selected_repos.remove(&repo.name);
-                                    }
-                                }
-                            }
-                        });
-
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.label("Base branch override (blank = repo default):");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut m.base_override)
-                                    .hint_text("main")
-                                    .desired_width(130.0),
-                            );
-                        });
-                        ui.checkbox(
-                            &mut m.fetch_first,
-                            "Fetch origin/<default_branch> first (leaves dirty root checkouts untouched)",
-                        );
-
-                        render_preflight_box(ui, &m.preflight_lines, m.preflight_exit);
-
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            let valid_inputs =
-                                !m.name.trim().is_empty() && !m.selected_repos.is_empty();
-                            let selected_refs: Vec<&_> = cfg
-                                .repos
-                                .iter()
-                                .filter(|r| m.selected_repos.contains(&r.name))
-                                .collect();
-                            let dest = cfg.expanded_worktree_base().join(m.name.trim());
-                            let base_opt = if m.base_override.trim().is_empty() {
-                                None
-                            } else {
-                                Some(m.base_override.as_str())
-                            };
-
-                            if ui
-                                .add_enabled(valid_inputs && !busy, egui::Button::new("Run Preflight"))
-                                .clicked()
-                            {
-                                launch_req = Some((
-                                    build_create_args(
-                                        true,
-                                        &cfg,
-                                        &selected_refs,
-                                        m.name.trim(),
-                                        &dest,
-                                        base_opt,
-                                        m.fetch_first,
-                                    ),
-                                    true,
-                                ));
-                            }
-                            if ui
-                                .add_enabled(
-                                    valid_inputs && !busy,
-                                    egui::Button::new(
-                                        RichText::new("Create Worktree").color(Color32::BLACK).strong(),
-                                    )
-                                    .fill(ACCENT_MINT),
-                                )
-                                .clicked()
-                            {
-                                launch_req = Some((
-                                    build_create_args(
-                                        false,
-                                        &cfg,
-                                        &selected_refs,
-                                        m.name.trim(),
-                                        &dest,
-                                        base_opt,
-                                        m.fetch_first,
-                                    ),
-                                    false,
-                                ));
-                            }
-                            if ui.button("Cancel").clicked() {
-                                close_modal = true;
-                            }
-                        });
-                    });
-            }
-            Some(ActiveModal::Rename(m)) => {
-                let old_name = m.entry.display_name().to_string();
-                let matching_roots = if m.apply_all_matching {
-                    matching_roots_in_snapshots(&self.snapshots, &old_name)
-                } else {
-                    vec![m.entry.repo_root.clone()]
-                };
-                let exact_from = if m.apply_all_matching {
-                    None
-                } else {
-                    Some(m.entry.path.as_path())
-                };
-
-                egui::Window::new(format!("Rename / Move — {old_name}"))
-                    .collapsible(false)
-                    .resizable(false)
-                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                    .default_width(500.0)
-                    .show(ctx, |ui| {
-                        ui.label("New Name:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut m.new_name)
-                                .desired_width(f32::INFINITY),
-                        );
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.label("Mode:");
-                            ui.radio_value(&mut m.mode, "sync".to_string(), "Sync (Branch + Folder)");
-                            ui.radio_value(&mut m.mode, "branch-only".to_string(), "Branch Only");
-                            ui.radio_value(&mut m.mode, "folder-only".to_string(), "Folder Only");
-                        });
-                        ui.checkbox(
-                            &mut m.apply_all_matching,
-                            "Apply across all repos sharing this worktree name",
-                        );
-
-                        render_preflight_box(ui, &m.preflight_lines, m.preflight_exit);
-
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            let valid = !m.new_name.trim().is_empty() && m.new_name.trim() != old_name;
-                            if ui
-                                .add_enabled(valid && !busy, egui::Button::new("Run Preflight"))
-                                .clicked()
-                            {
-                                launch_req = Some((
-                                    build_rename_args(
-                                        true,
-                                        &cfg,
-                                        &matching_roots,
-                                        &old_name,
-                                        m.new_name.trim(),
-                                        &m.mode,
-                                        exact_from,
-                                    ),
-                                    true,
-                                ));
-                            }
-                            if ui
-                                .add_enabled(
-                                    valid && !busy,
-                                    egui::Button::new(
-                                        RichText::new("Apply Rename / Move")
-                                            .color(Color32::BLACK)
-                                            .strong(),
-                                    )
-                                    .fill(ACCENT_MINT),
-                                )
-                                .clicked()
-                            {
-                                launch_req = Some((
-                                    build_rename_args(
-                                        false,
-                                        &cfg,
-                                        &matching_roots,
-                                        &old_name,
-                                        m.new_name.trim(),
-                                        &m.mode,
-                                        exact_from,
-                                    ),
-                                    false,
-                                ));
-                            }
-                            if ui.button("Cancel").clicked() {
-                                close_modal = true;
-                            }
-                        });
-                    });
-            }
-            Some(ActiveModal::Delete(m)) => {
-                let target_name = m.entry.display_name().to_string();
-                let matching_roots = if m.apply_all_matching {
-                    matching_roots_in_snapshots(&self.snapshots, &target_name)
-                } else {
-                    vec![m.entry.repo_root.clone()]
-                };
-                let exact_path = if m.apply_all_matching {
-                    None
-                } else {
-                    Some(m.entry.path.as_path())
-                };
-
-                egui::Window::new(format!("Delete Worktree — {target_name}"))
-                    .collapsible(false)
-                    .resizable(false)
-                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                    .default_width(500.0)
-                    .show(ctx, |ui| {
-                        ui.checkbox(
-                            &mut m.apply_all_matching,
-                            "Delete across all repos sharing this worktree name",
-                        );
-                        ui.checkbox(
-                            &mut m.use_stash,
-                            "Stash dirty changes with descriptive name before deleting",
-                        );
-                        if m.use_stash {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut m.stash_msg)
-                                    .hint_text("Descriptive stash message")
-                                    .desired_width(f32::INFINITY),
-                            );
-                        }
-                        ui.checkbox(&mut m.delete_branch, "Also delete local Git branch");
-                        ui.checkbox(
-                            &mut m.force,
-                            RichText::new("Force delete (discard dirty files / unmerged branch)")
-                                .color(BADGE_ORANGE),
-                        );
-
-                        render_preflight_box(ui, &m.preflight_lines, m.preflight_exit);
-
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            let stash_opt = if m.use_stash {
-                                Some(m.stash_msg.as_str())
-                            } else {
-                                None
-                            };
-                            if ui
-                                .add_enabled(!busy, egui::Button::new("Run Preflight"))
-                                .clicked()
-                            {
-                                launch_req = Some((
-                                    build_delete_args(
-                                        true,
-                                        &cfg,
-                                        &matching_roots,
-                                        &target_name,
-                                        exact_path,
-                                        stash_opt,
-                                        m.delete_branch,
-                                        m.force,
-                                    ),
-                                    true,
-                                ));
-                            }
-                            if ui
-                                .add_enabled(
-                                    !busy,
-                                    egui::Button::new(
-                                        RichText::new("Delete Worktree").color(Color32::WHITE).strong(),
-                                    )
-                                    .fill(Color32::from_rgb(185, 45, 55)),
-                                )
-                                .clicked()
-                            {
-                                launch_req = Some((
-                                    build_delete_args(
-                                        false,
-                                        &cfg,
-                                        &matching_roots,
-                                        &target_name,
-                                        exact_path,
-                                        stash_opt,
-                                        m.delete_branch,
-                                        m.force,
-                                    ),
-                                    false,
-                                ));
-                            }
-                            if ui.button("Cancel").clicked() {
-                                close_modal = true;
-                            }
-                        });
-                    });
-            }
-            None => {}
-        }
-
-        if close_modal {
-            self.modal = None;
-        }
-        if let Some((args, is_preflight)) = launch_req {
-            self.launch_bash(ctx, args, is_preflight);
-        }
-    }
-}
-
-fn matching_roots_in_snapshots(snapshots: &[RepoSnapshot], branch_or_name: &str) -> Vec<PathBuf> {
-    snapshots
-        .iter()
-        .filter(|s| {
-            s.worktrees.iter().any(|w| {
-                !w.is_main
-                    && (w.branch.as_deref() == Some(branch_or_name)
-                        || w.folder_label.starts_with(&format!("{branch_or_name}/"))
-                        || w.folder_label == branch_or_name)
-            })
-        })
-        .map(|s| s.repo_root.clone())
-        .collect()
-}
-
-fn render_preflight_box(ui: &mut egui::Ui, lines: &[OutputLine], exit_code: Option<i32>) {
-    if lines.is_empty() && exit_code.is_none() {
-        return;
-    }
-    ui.add_space(6.0);
-    let border = match exit_code {
-        Some(0) => ACCENT_MINT,
-        Some(_) => BADGE_RED,
-        None => BORDER_SUBTLE,
-    };
-    egui::Frame::NONE
-        .fill(BG_DRAWER)
-        .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(5))
-        .inner_margin(8.0)
-        .show(ui, |ui| {
-            let header = match exit_code {
-                Some(0) => RichText::new("Preflight Passed — Safe to proceed").color(ACCENT_MINT).strong(),
-                Some(2) => RichText::new("Preflight Blocked — Resolve issues below").color(BADGE_RED).strong(),
-                Some(c) => RichText::new(format!("Preflight Error (exit {c})")).color(BADGE_RED).strong(),
-                None => RichText::new("Running preflight checks...").color(TEXT_MUTED),
-            };
-            ui.label(header);
-            egui::ScrollArea::vertical()
-                .max_height(110.0)
-                .show(ui, |ui| {
-                    for line in lines {
-                        if line.stream == LogStream::Command || line.stream == LogStream::System {
-                            continue;
-                        }
-                        ui.label(
-                            RichText::new(&line.text)
-                                .monospace()
-                                .size(11.0)
-                                .color(line_color(line)),
-                        );
-                    }
-                });
+    fn empty_state(&self, ui: &mut Ui, out: &mut Vec<Intent>) {
+        let base = self
+            .config_state
+            .config()
+            .map(|c| pretty_path(&c.expanded_worktree_base()))
+            .unwrap_or_else(|| "~/jira".into());
+        ui.add_space(24.0);
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                ui.add_space(10.0);
+                ui.label(RichText::new("No tasks yet").size(SIZE_TASK).color(TEXT));
+                ui.add_space(4.0);
+                ui.label(dim(format!(
+                    "A task is one branch name (like PAY-1234) checked out as a worktree in each of your repos, side by side in {base}/PAY-1234/."
+                )));
+                ui.add_space(12.0);
+                if ui.add(Btn::new("Create your first task", Tone::Primary).icon(Icon::Plus)).clicked() {
+                    out.push(Intent::NewTask);
+                }
+                ui.add_space(10.0);
+            });
         });
-}
+    }
 
-fn line_color(line: &OutputLine) -> Color32 {
-    if line.stream == LogStream::Command {
-        return BADGE_BLUE;
+    fn repos_section(&mut self, ui: &mut Ui, out: &mut Vec<Intent>) {
+        if self.snapshots.is_empty() {
+            return;
+        }
+        let header = ui
+            .horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
+                let icon = if self.show_repos { Icon::ChevronDown } else { Icon::ChevronRight };
+                paint_icon(ui.painter(), icon, r.center(), 11.0, TEXT_DIM);
+                ui.label(RichText::new("Repositories").color(TEXT_DIM).size(SIZE_SMALL).strong());
+                ui.label(faint(format!("{} · main checkouts", self.snapshots.len())));
+            })
+            .response
+            .interact(Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if header.clicked() {
+            self.show_repos = !self.show_repos;
+        }
+        if !self.show_repos {
+            return;
+        }
+        ui.add_space(4.0);
+        let col = repo_col_width(ui, &self.snapshots);
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (i, snap) in self.snapshots.iter().enumerate() {
+                if i > 0 {
+                    hairline(ui);
+                }
+                let main = snap.worktrees.iter().find(|w| w.is_main);
+                row(ui, |ui| {
+                    let color = match (&snap.error, main) {
+                        (Some(_), _) => DANGER,
+                        (_, Some(m)) if m.is_dirty() => WARN,
+                        _ => TEXT_FAINT,
+                    };
+                    status_dot(ui, color, false);
+                    fixed_col(ui, col, |ui| {
+                        ui.add(egui::Label::new(RichText::new(&snap.repo_name).color(TEXT)).truncate());
+                    });
+                    if let Some(err) = &snap.error {
+                        ui.label(RichText::new(err).color(DANGER).size(SIZE_SMALL));
+                        return;
+                    }
+                    if let Some(m) = main {
+                        let branch = m.branch.clone().unwrap_or_else(|| format!("detached {}", m.head_sha));
+                        ui.label(RichText::new(branch).monospace().color(TEXT_DIM));
+                        match status_phrase(m) {
+                            Some(s) => ui.label(RichText::new(s).color(WARN).size(SIZE_SMALL)),
+                            None => ui.label(faint("clean")),
+                        };
+                    }
+                    let path = snap.repo_root.clone();
+                    let w = ui.available_width() - MENU_W;
+                    fixed_col(ui, w.max(0.0), |ui| {
+                        ui.add(egui::Label::new(faint(pretty_path(&path))).truncate());
+                    });
+                    more_menu(ui, ("repo_menu", &snap.repo_name), "Actions", |ui| {
+                        if menu_item(ui, "Show in Finder", TEXT) {
+                            out.push(Intent::Reveal(path.clone()));
+                        }
+                        if menu_item(ui, "Open in Terminal", TEXT) {
+                            out.push(Intent::Terminal(path.clone()));
+                        }
+                        if menu_item(ui, "Copy path", TEXT) {
+                            out.push(Intent::Copy(path.to_string_lossy().to_string()));
+                        }
+                    });
+                });
+            }
+        });
     }
-    if line.stream == LogStream::System {
-        return TEXT_MUTED;
+
+    fn config_onboarding(&self, ui: &mut Ui, out: &mut Vec<Intent>) -> bool {
+        let (title, body, tone): (&str, String, Color32) = match &self.config_state {
+            ConfigState::Loaded { .. } => return false,
+            ConfigState::Missing { path } => (
+                "Set up Twigly",
+                format!(
+                    "Twigly needs a config file listing the repositories you work in. None was found at {}.",
+                    pretty_path(path)
+                ),
+                ACCENT,
+            ),
+            ConfigState::EmptyRepos { path, .. } => (
+                "Add your repositories",
+                format!(
+                    "Your config at {} has no [[repos]] entries yet. Add one per repository and save — Twigly reloads automatically.",
+                    pretty_path(path)
+                ),
+                WARN,
+            ),
+            ConfigState::Invalid { path, error } => (
+                "Your config file has an error",
+                format!("{}\n\n{}", pretty_path(path), error),
+                DANGER,
+            ),
+        };
+        ui.add_space(24.0);
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).size(SIZE_TASK).color(tone));
+            ui.add_space(6.0);
+            ui.label(RichText::new(body).color(TEXT_DIM));
+            ui.add_space(14.0);
+            ui.horizontal(|ui| match &self.config_state {
+                ConfigState::Missing { .. } => {
+                    if ui.add(Btn::new("Create config file", Tone::Primary)).clicked() {
+                        out.push(Intent::CreateStarterConfig);
+                    }
+                    if ui.add(Btn::new("Use an existing file…", Tone::Secondary)).clicked() {
+                        out.push(Intent::LinkConfig);
+                    }
+                }
+                _ => {
+                    if ui.add(Btn::new("Open config file", Tone::Primary)).clicked() {
+                        out.push(Intent::OpenConfig);
+                    }
+                    if ui.add(Btn::new("Use a different file…", Tone::Secondary)).clicked() {
+                        out.push(Intent::LinkConfig);
+                    }
+                }
+            });
+        });
+        true
     }
-    if line.text.starts_with("[ok]") {
-        return ACCENT_MINT;
+
+    fn status_bar(&self, ui: &mut Ui) -> bool {
+        let mut toggle_log = false;
+        ui.horizontal(|ui| {
+            ui.set_min_height(24.0);
+            if let Some(job) = &self.action {
+                ui.add(egui::Spinner::new().size(12.0).color(ACCENT));
+                ui.label(RichText::new(format!("{}…", job.running_label)).color(TEXT).size(SIZE_SMALL));
+            } else if let Some(s) = &self.status {
+                let (icon, color) = match s.tone {
+                    StatusTone::Ok => (Icon::Check, ACCENT),
+                    StatusTone::Err => (Icon::Warn, DANGER),
+                    StatusTone::Info => (Icon::Check, TEXT_DIM),
+                };
+                let (r, _) = ui.allocate_exact_size(vec2(14.0, 16.0), Sense::hover());
+                paint_icon(ui.painter(), icon, r.center(), 12.0, color);
+                let w = ui.available_width() - 190.0;
+                fixed_col(ui, w.max(40.0), |ui| {
+                    ui.add(egui::Label::new(RichText::new(&s.text).color(color).size(SIZE_SMALL)).truncate());
+                });
+            } else {
+                ui.label(faint("⌘N new task   ⌘F search   ⌘R refresh   Esc hide"));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = if self.log_open { "Hide log" } else { "Show log" };
+                let icon = if self.log_open { Icon::ChevronDown } else { Icon::ChevronRight };
+                if ui
+                    .add(Btn::new(label, Tone::Ghost).icon(icon))
+                    .on_hover_text("Output from twigly-wt.sh (⌘L)")
+                    .clicked()
+                {
+                    toggle_log = true;
+                }
+            });
+        });
+        toggle_log
     }
-    if line.text.starts_with("[warn]") {
-        return BADGE_AMBER;
+
+    fn log_panel(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Activity log").color(TEXT_DIM).size(SIZE_SMALL).strong());
+            ui.label(faint("commands run by twigly-wt.sh"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(Btn::new("Clear", Tone::Ghost)).clicked() {
+                    self.log.clear();
+                }
+                if ui.add(Btn::new("Copy", Tone::Ghost)).clicked() {
+                    let all = self.log.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+                    macos::copy_to_clipboard(&all);
+                }
+            });
+        });
+        egui::Frame::NONE
+            .fill(SURFACE_LO)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(Margin::same(8))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("log_scroll")
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        if self.log.is_empty() {
+                            ui.label(faint("Nothing yet. When you create, rename or delete a task, the exact git commands and their output appear here."));
+                        }
+                        for line in &self.log {
+                            ui.label(RichText::new(&line.text).monospace().color(log_color(line)));
+                        }
+                    });
+            });
     }
-    if line.text.starts_with("[block]") || line.text.starts_with("[err]") || line.stream == LogStream::Stderr {
-        return BADGE_RED;
+
+    fn run_screenshot_scene(&mut self) {
+        if self.snap.is_none() || self.snap_scene_done || !self.has_scanned {
+            return;
+        }
+        self.snap_scene_done = true;
+        let target = std::env::var("TWIGLY_SCREENSHOT_TASK").unwrap_or_default();
+        let first = self
+            .tasks
+            .iter()
+            .find(|t| t.name == target)
+            .or(self.tasks.first())
+            .cloned();
+        match snapshot::Snapshotter::scene().trim_end_matches("-run") {
+            "create" => {
+                if let Some(cfg) = self.config_state.config() {
+                    let mut d = CreateDlg::new(cfg);
+                    d.name = "PAY-1500".into();
+                    self.dialog = Some(Dialog::Create(d));
+                }
+            }
+            "create-dup" => {
+                if let (Some(cfg), Some(t)) = (self.config_state.config(), &first) {
+                    let mut d = CreateDlg::new(cfg);
+                    d.existing = self.tasks.iter().map(|t| t.name.clone()).collect();
+                    d.name = t.name.clone();
+                    self.dialog = Some(Dialog::Create(d));
+                }
+            }
+            "delete" => {
+                if let Some(t) = first {
+                    self.dialog = Some(Dialog::Delete(DeleteDlg::new(t, None)));
+                }
+            }
+            "rename" => {
+                if let Some(t) = first {
+                    let mut d = RenameDlg::new(t);
+                    d.new_name.push_str("-v2");
+                    self.dialog = Some(Dialog::Rename(d));
+                }
+            }
+            "repos" => self.show_repos = true,
+            "log" => {
+                self.log_open = true;
+                self.status = Some(Status {
+                    text: "Created PAY-1500 in 3 repos".into(),
+                    tone: StatusTone::Ok,
+                });
+                self.log.push(OutputLine {
+                    stream: LogStream::Command,
+                    text: "$ twigly-wt.sh create --name=PAY-1500 --dest=~/jira/PAY-1500".into(),
+                });
+                self.log.push(OutputLine {
+                    stream: LogStream::Stdout,
+                    text: "[ok]    [api] Worktree created at ~/jira/PAY-1500/api".into(),
+                });
+            }
+            _ => {}
+        }
     }
-    TEXT_PRIMARY
 }
 
 impl eframe::App for TwiglyApp {
+    /// Screenshot harness only: `*-run` scenes press Enter in the open dialog so
+    /// the real create/rename/delete path runs end to end.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.snap.is_some()
+            && snapshot::Snapshotter::scene().ends_with("-run")
+            && self.dialog.is_some()
+            && self.action.is_none()
+            && self.preflight.is_none()
+        {
+            raw_input.events.push(egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
+        }
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background(ctx);
-        self.handle_shortcuts(ctx);
+        self.run_screenshot_scene();
+        let mut intents = self.handle_shortcuts(ctx);
 
-        // Bottom Bash output drawer
-        egui::TopBottomPanel::bottom("bash_drawer")
-            .resizable(false)
-            .frame(egui::Frame::NONE.fill(BG_PANEL).inner_margin(egui::Margin::symmetric(10, 8)))
+        // Rounded window body (the native window itself is transparent).
+        let screen = ctx.screen_rect();
+        ctx.layer_painter(egui::LayerId::background()).rect(
+            screen.shrink(0.5),
+            CornerRadius::same(WINDOW_RADIUS),
+            BG,
+            Stroke::new(1.0, BORDER_HI),
+            egui::StrokeKind::Inside,
+        );
+
+        egui::TopBottomPanel::top("header")
+            .frame(egui::Frame::NONE.inner_margin(Margin {
+                left: 16,
+                right: 12,
+                top: 12,
+                bottom: 8,
+            }))
+            .show_separator_line(false)
+            .show(ctx, |ui| self.header(ui, &mut intents));
+
+        egui::TopBottomPanel::bottom("status")
+            .frame(egui::Frame::NONE.inner_margin(Margin {
+                left: 16,
+                right: 10,
+                top: 6,
+                bottom: 8,
+            }))
+            .show_separator_line(true)
             .show(ctx, |ui| {
-                self.render_bottom_drawer(ui);
-            });
-
-        // Main panel
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::NONE
-                    .fill(BG_PANEL)
-                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                    .inner_margin(12.0),
-            )
-            .show(ctx, |ui| {
-                self.render_header(ctx, ui);
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(6.0);
-
-                if !self.render_config_alert(ctx, ui) {
-                    self.render_filters(ui);
-                    ui.add_space(8.0);
-                    self.render_worktree_list(ui);
+                if self.status_bar(ui) {
+                    self.log_open = !self.log_open;
                 }
             });
 
-        self.render_modals(ctx);
+        if self.log_open {
+            egui::TopBottomPanel::bottom("log")
+                .resizable(true)
+                .default_height(180.0)
+                .height_range(100.0..=420.0)
+                .frame(egui::Frame::NONE.inner_margin(Margin {
+                    left: 16,
+                    right: 16,
+                    top: 8,
+                    bottom: 4,
+                }))
+                .show_separator_line(true)
+                .show(ctx, |ui| self.log_panel(ui));
+        }
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.inner_margin(Margin {
+                left: 16,
+                right: 16,
+                top: 4,
+                bottom: 0,
+            }))
+            .show(ctx, |ui| {
+                if !self.config_onboarding(ui, &mut intents) {
+                    self.toolbar(ui);
+                    ui.add_space(10.0);
+                    self.task_list(ui, &mut intents);
+                }
+            });
+
+        // Dialogs
+        if let Some(cfg) = self.config_state.config().cloned() {
+            let busy = self.action.is_some();
+            let mut outcome = DialogOutcome::None;
+            if let Some(d) = &mut self.dialog {
+                outcome = d.show(ctx, &cfg, busy);
+            }
+            match outcome {
+                DialogOutcome::None => {}
+                DialogOutcome::Close => self.dialog = None,
+                DialogOutcome::Run { args, running, success } => {
+                    if let Some(d) = &mut self.dialog {
+                        d.clear_failure();
+                    }
+                    self.launch_action(ctx, args, running, success);
+                }
+            }
+            self.launch_preflight(ctx);
+        } else {
+            self.dialog = None;
+        }
+
+        for intent in intents {
+            self.apply(ctx, intent);
+        }
+
+        // Keep relative times ("5 min ago") fresh while visible.
+        ctx.request_repaint_after(Duration::from_secs(30));
+
+        let ready = self.has_scanned
+            && !self.is_scanning
+            && self.preflight.is_none()
+            && self.action.is_none()
+            && !self.dialog.as_mut().is_some_and(|d| d.checks_mut().is_pending())
+            && !(snapshot::Snapshotter::scene().ends_with("-run") && self.dialog.is_some());
+        if let Some(s) = &mut self.snap {
+            s.tick(ctx, ready);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Task card
+// ---------------------------------------------------------------------------
+
+fn task_card(ui: &mut Ui, task: &TaskGroup, col: f32, out: &mut Vec<Intent>) {
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+
+        // Title row
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&task.name).size(SIZE_TASK).color(TEXT).strong());
+            ui.add_space(2.0);
+            let changed = task.changed_files();
+            let ahead = task.commits_ahead();
+            if changed > 0 {
+                pill(ui, &format!("{changed} uncommitted"), WARN);
+            }
+            if ahead > 0 {
+                pill(ui, &format!("{ahead} {}", plural(ahead, "commit", "commits")), ACCENT);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                more_menu(ui, ("task_menu", &task.name), "Task actions", |ui| {
+                    if let Some(folder) = &task.folder {
+                        if menu_item(ui, "Show in Finder", TEXT) {
+                            out.push(Intent::Reveal(folder.clone()));
+                        }
+                        if menu_item(ui, "Open in Terminal", TEXT) {
+                            out.push(Intent::Terminal(folder.clone()));
+                        }
+                        if menu_item(ui, "Copy folder path", TEXT) {
+                            out.push(Intent::Copy(folder.to_string_lossy().to_string()));
+                        }
+                        menu_separator(ui);
+                    }
+                    if menu_item(ui, "Rename…", TEXT) {
+                        out.push(Intent::Rename(task.clone()));
+                    }
+                    if menu_item(ui, "Delete…", DANGER) {
+                        out.push(Intent::Delete {
+                            task: task.clone(),
+                            only: None,
+                        });
+                    }
+                });
+                if let Some(folder) = &task.folder {
+                    if ui
+                        .add(Btn::new("Open", Tone::Ghost).icon(Icon::Folder))
+                        .on_hover_text(format!("Show {} in Finder", pretty_path(folder)))
+                        .clicked()
+                    {
+                        out.push(Intent::Reveal(folder.clone()));
+                    }
+                }
+                let when = if task.commits_ahead() > 0 { "updated" } else { "created" };
+                ui.label(faint(format!("{when} {}", relative_time(task.last_commit_ts))))
+                    .on_hover_text("Newest commit on this task, or when it was created if there are none yet");
+            });
+        });
+        if let Some(folder) = &task.folder {
+            ui.add(egui::Label::new(faint(pretty_path(folder))).truncate());
+        }
+        ui.add_space(6.0);
+
+        for m in &task.members {
+            member_row(ui, task, m, col, out);
+        }
+        for repo in &task.missing_repos {
+            row(ui, |ui| {
+                status_dot(ui, TEXT_FAINT, true);
+                fixed_col(ui, col, |ui| {
+                    ui.add(egui::Label::new(RichText::new(repo).color(TEXT_FAINT)).truncate());
+                });
+                ui.label(faint("no worktree for this task"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(MENU_W - 8.0);
+                    if ui
+                        .add(Btn::new(format!("Add to {repo}"), Tone::Ghost).icon(Icon::Plus))
+                        .on_hover_text(format!("Create {} in {repo} too", task.name))
+                        .clicked()
+                    {
+                        out.push(Intent::AddToTask {
+                            name: task.name.clone(),
+                            repo: repo.clone(),
+                            folder: task.folder.clone(),
+                        });
+                    }
+                });
+            });
+        }
+    });
+}
+
+fn member_row(ui: &mut Ui, task: &TaskGroup, m: &WorktreeEntry, col: f32, out: &mut Vec<Intent>) {
+    row(ui, |ui| {
+        let dot = if m.is_prunable {
+            DANGER
+        } else if m.is_dirty() {
+            WARN
+        } else if m.ahead_count.unwrap_or(0) > 0 {
+            ACCENT
+        } else {
+            TEXT_FAINT
+        };
+        status_dot(ui, dot, false);
+        fixed_col(ui, col, |ui| {
+            ui.add(egui::Label::new(RichText::new(&m.repo_name).color(TEXT)).truncate())
+                .on_hover_text(worktree_tooltip(m));
+        });
+
+        // What's in it: commits ahead, then working-tree changes.
+        let ahead = m.ahead_count.unwrap_or(0);
+        let changes = status_phrase(m);
+        if ahead > 0 {
+            ui.label(RichText::new(ahead_phrase(m)).size(SIZE_SMALL).color(TEXT));
+        }
+        if ahead > 0 && changes.is_some() {
+            ui.label(faint("·"));
+        }
+        match &changes {
+            Some(s) => {
+                ui.label(RichText::new(s).size(SIZE_SMALL).color(WARN));
+            }
+            None if ahead == 0 => {
+                let text = if m.ahead_count.is_none() { "clean" } else { "no changes yet" };
+                ui.label(faint(text));
+            }
+            None => {}
+        }
+        if m.is_prunable {
+            pill(ui, "folder missing", DANGER);
+        }
+        if m.is_locked {
+            pill(ui, "locked", DANGER);
+        }
+        if m.is_detached {
+            pill(ui, &format!("detached at {}", m.head_sha), WARN);
+        }
+        if let Some(b) = m.branch.as_deref().filter(|b| *b != task.name) {
+            pill(ui, &format!("branch {b}"), INFO);
+        }
+
+        let w = ui.available_width() - MENU_W;
+        fixed_col(ui, w.max(0.0), |ui| {
+            if ahead > 0 {
+                ui.add(egui::Label::new(faint(&m.last_commit_msg)).truncate())
+                    .on_hover_text(format!("Last commit, {}", m.relative_time()));
+            }
+        });
+
+        let path = m.path.clone();
+        more_menu(ui, ("wt_menu", &m.path), "Worktree actions", |ui| {
+            if menu_item(ui, "Show in Finder", TEXT) {
+                out.push(Intent::Reveal(path.clone()));
+            }
+            if menu_item(ui, "Open in Terminal", TEXT) {
+                out.push(Intent::Terminal(path.clone()));
+            }
+            if menu_item(ui, "Copy path", TEXT) {
+                out.push(Intent::Copy(path.to_string_lossy().to_string()));
+            }
+            menu_separator(ui);
+            let label = if task.members.len() > 1 {
+                format!("Delete from {} only…", m.repo_name)
+            } else {
+                "Delete…".to_string()
+            };
+            if menu_item(ui, &label, DANGER) {
+                out.push(Intent::Delete {
+                    task: task.clone(),
+                    only: Some(m.clone()),
+                });
+            }
+        });
+    });
+}
+
+/// Width of the repo-name column: fits the longest configured name.
+fn repo_col_width(ui: &Ui, snaps: &[RepoSnapshot]) -> f32 {
+    let widest = snaps
+        .iter()
+        .map(|s| {
+            ui.painter()
+                .layout_no_wrap(s.repo_name.clone(), FontId::proportional(SIZE_BODY), TEXT)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    (widest + 14.0).clamp(56.0, 170.0)
+}
+
+fn worktree_tooltip(m: &WorktreeEntry) -> String {
+    let mut s = pretty_path(&m.path);
+    if let Some(b) = &m.branch {
+        s.push_str(&format!("\nbranch {b}"));
+    }
+    if !m.base_ref.is_empty() {
+        s.push_str(&format!("\ncompared with {}", m.base_ref));
+    }
+    s.push_str(&format!("\nlast commit {}: {}", m.relative_time(), m.last_commit_msg));
+    s
+}
+
+// ---------------------------------------------------------------------------
+// Layout helpers
+// ---------------------------------------------------------------------------
+
+fn card_frame() -> egui::Frame {
+    egui::Frame::NONE
+        .fill(SURFACE)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin {
+            left: 14,
+            right: 10,
+            top: 12,
+            bottom: 10,
+        })
+}
+
+fn banner(ui: &mut Ui, color: Color32, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::NONE
+        .fill(Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 18))
+        .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 90)))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        });
+}
+
+/// A full-width row with a hover highlight.
+fn row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let bg = ui.painter().add(Shape::Noop);
+    let resp = ui.horizontal(|ui| {
+        ui.set_min_height(28.0);
+        add(ui);
+    });
+    let rect = resp.response.rect.expand2(vec2(6.0, 0.0));
+    if ui.rect_contains_pointer(rect) {
+        ui.painter().set(
+            bg,
+            Shape::rect_filled(rect, CornerRadius::same(6), SURFACE_HI),
+        );
+    }
+}
+
+/// Lays out `add` in a column of exactly `width` points.
+fn fixed_col(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(vec2(width, 20.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_width(width);
+        ui.set_max_width(width);
+        add(ui);
+    });
+}
+
+fn more_menu(ui: &mut Ui, id_src: impl std::hash::Hash, tooltip: &str, add: impl FnOnce(&mut Ui)) {
+    let resp = icon_button(ui, Icon::More, tooltip);
+    let id = ui.make_persistent_id(id_src);
+    if resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(id));
+    }
+    egui::popup::popup_below_widget(ui, id, &resp, PopupCloseBehavior::CloseOnClick, |ui| {
+        ui.set_min_width(200.0);
+        ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            add(ui);
+        });
+    });
+}
+
+fn menu_item(ui: &mut Ui, text: &str, color: Color32) -> bool {
+    ui.add(
+        egui::Button::new(RichText::new(text).color(color).size(SIZE_BODY))
+            .frame(false)
+            .min_size(vec2(0.0, 26.0)),
+    )
+    .clicked()
+}
+
+fn menu_separator(ui: &mut Ui) {
+    ui.add_space(3.0);
+    hairline(ui);
+    ui.add_space(3.0);
+}
+
+pub(crate) fn chip(ui: &mut Ui, text: &str, on: bool) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(
+        text.to_string(),
+        FontId::proportional(SIZE_SMALL + 0.5),
+        Color32::PLACEHOLDER,
+    );
+    let size = vec2(galley.size().x + 22.0, 26.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = resp.hovered();
+    let (fill, stroke, color) = if on {
+        (
+            Color32::from_rgba_unmultiplied(110, 231, 183, 30),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(110, 231, 183, 120)),
+            ACCENT,
+        )
+    } else {
+        (
+            if hovered { SURFACE_HI } else { Color32::TRANSPARENT },
+            Stroke::new(1.0, BORDER),
+            if hovered { TEXT } else { TEXT_DIM },
+        )
+    };
+    ui.painter()
+        .rect(rect, CornerRadius::same(255), fill, stroke, egui::StrokeKind::Inside);
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, color);
+    resp
+}
+
+fn paint_logo(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(
+        rect,
+        CornerRadius::same(6),
+        Color32::from_rgba_unmultiplied(110, 231, 183, 26),
+    );
+    let c = rect.center();
+    let s = Stroke::new(1.6, ACCENT);
+    let base = pos2(c.x - 1.0, c.y + 6.0);
+    let top = pos2(c.x - 1.0, c.y - 6.0);
+    p.line_segment([base, top], s);
+    p.line_segment([pos2(c.x - 1.0, c.y + 1.0), pos2(c.x + 5.0, c.y - 4.0)], s);
+    p.circle_filled(top, 2.0, ACCENT);
+    p.circle_filled(pos2(c.x + 5.0, c.y - 4.0), 2.0, ACCENT);
+}
+
+fn log_color(line: &OutputLine) -> Color32 {
+    match line.stream {
+        LogStream::Command => INFO,
+        LogStream::System => TEXT_FAINT,
+        _ => {
+            let t = line.text.trim_start();
+            if t.starts_with("[ok]") {
+                ACCENT
+            } else if t.starts_with("[warn]") {
+                WARN
+            } else if t.starts_with("[block]") || t.starts_with("[err]") {
+                DANGER
+            } else if t.starts_with('$') {
+                INFO
+            } else {
+                TEXT_DIM
+            }
+        }
     }
 }

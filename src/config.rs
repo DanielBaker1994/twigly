@@ -307,7 +307,7 @@ impl ConfigWatcher {
 
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
             if let Ok(event) = res {
-                let matches = target_name.as_ref().map_or(true, |name| {
+                let matches = target_name.as_ref().is_none_or(|name| {
                     event.paths.is_empty()
                         || event
                             .paths

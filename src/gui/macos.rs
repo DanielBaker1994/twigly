@@ -50,3 +50,17 @@ pub fn copy_to_clipboard(text: &str) {
         let _ = child.wait();
     }
 }
+
+/// Opens a folder in Finder (or reveals a file).
+pub fn reveal_in_finder(path: &Path) {
+    if path.is_dir() {
+        let _ = Command::new("open").arg(path).spawn();
+    } else {
+        let _ = Command::new("open").arg("-R").arg(path).spawn();
+    }
+}
+
+/// Opens a new Terminal window at `path`.
+pub fn open_in_terminal(path: &Path) {
+    let _ = Command::new("open").args(["-a", "Terminal"]).arg(path).spawn();
+}

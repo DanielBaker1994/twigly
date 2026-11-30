@@ -20,6 +20,14 @@ pub struct WorktreeEntry {
     pub staged_count: usize,
     pub unstaged_count: usize,
     pub untracked_count: usize,
+    /// Commits on this worktree's HEAD that are not on the repo's base branch
+    /// (`<remote>/<default_branch>`, falling back to the local branch). `None`
+    /// when the base ref can't be resolved.
+    pub ahead_count: Option<usize>,
+    /// Human name of the base ref used for `ahead_count` (e.g. `origin/main`).
+    pub base_ref: String,
+    /// When the worktree was created (mtime of its `.git` link file), unix secs.
+    pub created_ts: i64,
 }
 
 impl WorktreeEntry {
@@ -27,29 +35,36 @@ impl WorktreeEntry {
         self.staged_count > 0 || self.unstaged_count > 0 || self.untracked_count > 0
     }
 
-    pub fn display_name(&self) -> &str {
-        self.branch.as_deref().unwrap_or(&self.folder_label)
+    pub fn relative_time(&self) -> String {
+        relative_time(self.last_commit_ts)
     }
 
-    pub fn relative_time(&self) -> String {
-        if self.last_commit_ts <= 0 {
-            return "unknown".to_string();
-        }
-        let now = Utc::now().timestamp();
-        let diff = (now - self.last_commit_ts).max(0);
-        if diff < 60 {
-            format!("{diff}s ago")
-        } else if diff < 3600 {
-            format!("{}m ago", diff / 60)
-        } else if diff < 86400 {
-            format!("{}h ago", diff / 3600)
-        } else if diff < 86400 * 30 {
-            format!("{}d ago", diff / 86400)
-        } else {
-            let dt: Option<DateTime<Local>> = Local.timestamp_opt(self.last_commit_ts, 0).single();
-            dt.map(|d| d.format("%Y-%m-%d").to_string())
-                .unwrap_or_else(|| "old".to_string())
-        }
+    pub fn changed_files(&self) -> usize {
+        self.staged_count + self.unstaged_count + self.untracked_count
+    }
+}
+
+/// Formats a unix timestamp as a short, human relative time ("5 min ago").
+pub fn relative_time(ts: i64) -> String {
+    if ts <= 0 {
+        return "no commits".to_string();
+    }
+    let now = Utc::now().timestamp();
+    let diff = (now - ts).max(0);
+    if diff < 60 {
+        "just now".to_string()
+    } else if diff < 3600 {
+        format!("{} min ago", diff / 60)
+    } else if diff < 86400 {
+        format!("{} h ago", diff / 3600)
+    } else if diff < 86400 * 2 {
+        "yesterday".to_string()
+    } else if diff < 86400 * 30 {
+        format!("{} days ago", diff / 86400)
+    } else {
+        let dt: Option<DateTime<Local>> = Local.timestamp_opt(ts, 0).single();
+        dt.map(|d| d.format("%-d %b %Y").to_string())
+            .unwrap_or_else(|| "long ago".to_string())
     }
 }
 
@@ -57,7 +72,6 @@ impl WorktreeEntry {
 pub struct RepoSnapshot {
     pub repo_name: String,
     pub repo_root: PathBuf,
-    pub valid: bool,
     pub error: Option<String>,
     pub worktrees: Vec<WorktreeEntry>,
 }
@@ -72,9 +86,9 @@ pub enum SortOrder {
 impl SortOrder {
     pub fn label(self) -> &'static str {
         match self {
-            SortOrder::LastCommitDesc => "Last Commit (Newest)",
-            SortOrder::LastCommitAsc => "Last Commit (Oldest)",
-            SortOrder::NameAsc => "Name (A-Z)",
+            SortOrder::LastCommitDesc => "Recent first",
+            SortOrder::LastCommitAsc => "Oldest first",
+            SortOrder::NameAsc => "Name A–Z",
         }
     }
 }
@@ -85,7 +99,7 @@ pub fn scan_all_repos(config: &TwiglyConfig) -> Vec<RepoSnapshot> {
         let handles: Vec<_> = config
             .repos
             .iter()
-            .map(|repo| s.spawn(move || scan_repo(repo)))
+            .map(|repo| s.spawn(move || scan_repo(repo, config)))
             .collect();
 
         handles
@@ -94,8 +108,7 @@ pub fn scan_all_repos(config: &TwiglyConfig) -> Vec<RepoSnapshot> {
                 h.join().unwrap_or_else(|_| RepoSnapshot {
                     repo_name: "unknown".to_string(),
                     repo_root: PathBuf::new(),
-                    valid: false,
-                    error: Some("Scanner thread panicked".to_string()),
+                                        error: Some("Scanner thread panicked".to_string()),
                     worktrees: Vec::new(),
                 })
             })
@@ -103,14 +116,15 @@ pub fn scan_all_repos(config: &TwiglyConfig) -> Vec<RepoSnapshot> {
     })
 }
 
-pub fn scan_repo(repo: &RepoConfig) -> RepoSnapshot {
+pub fn scan_repo(repo: &RepoConfig, global: &TwiglyConfig) -> RepoSnapshot {
     let root = repo.expanded_path();
+    let remote = repo.effective_remote(global).to_string();
+    let branch = repo.effective_branch(global).to_string();
     if !root.exists() {
         return RepoSnapshot {
             repo_name: repo.name.clone(),
             repo_root: root,
-            valid: false,
-            error: Some("Directory does not exist".to_string()),
+                        error: Some("Directory does not exist".to_string()),
             worktrees: Vec::new(),
         };
     }
@@ -126,8 +140,7 @@ pub fn scan_repo(repo: &RepoConfig) -> RepoSnapshot {
             return RepoSnapshot {
                 repo_name: repo.name.clone(),
                 repo_root: root,
-                valid: false,
-                error: Some(if err.is_empty() {
+                                error: Some(if err.is_empty() {
                     "Not a valid Git repository".to_string()
                 } else {
                     err
@@ -139,8 +152,7 @@ pub fn scan_repo(repo: &RepoConfig) -> RepoSnapshot {
             return RepoSnapshot {
                 repo_name: repo.name.clone(),
                 repo_root: root,
-                valid: false,
-                error: Some(format!("Failed to invoke git: {e}")),
+                                error: Some(format!("Failed to invoke git: {e}")),
                 worktrees: Vec::new(),
             };
         }
@@ -160,6 +172,12 @@ pub fn scan_repo(repo: &RepoConfig) -> RepoSnapshot {
             let (last_commit_ts, last_commit_msg) = read_last_commit(&wt_path);
             let (staged_count, unstaged_count, untracked_count) = read_status_counts(&wt_path);
             let folder_label = compute_folder_label(&wt_path, &repo.name);
+            let created_ts = read_created_ts(&wt_path);
+            let (ahead_count, base_ref) = if is_main {
+                (None, String::new())
+            } else {
+                read_ahead_count(&wt_path, &remote, &branch)
+            };
 
             WorktreeEntry {
                 repo_name: repo.name.clone(),
@@ -177,6 +195,9 @@ pub fn scan_repo(repo: &RepoConfig) -> RepoSnapshot {
                 staged_count,
                 unstaged_count,
                 untracked_count,
+                ahead_count,
+                base_ref,
+                created_ts,
             }
         })
         .collect();
@@ -184,29 +205,8 @@ pub fn scan_repo(repo: &RepoConfig) -> RepoSnapshot {
     RepoSnapshot {
         repo_name: repo.name.clone(),
         repo_root: root,
-        valid: true,
         error: None,
         worktrees,
-    }
-}
-
-pub fn sort_worktrees(entries: &mut [WorktreeEntry], order: SortOrder) {
-    match order {
-        SortOrder::LastCommitDesc => entries.sort_by(|a, b| {
-            b.last_commit_ts
-                .cmp(&a.last_commit_ts)
-                .then_with(|| a.display_name().cmp(b.display_name()))
-        }),
-        SortOrder::LastCommitAsc => entries.sort_by(|a, b| {
-            a.last_commit_ts
-                .cmp(&b.last_commit_ts)
-                .then_with(|| a.display_name().cmp(b.display_name()))
-        }),
-        SortOrder::NameAsc => entries.sort_by(|a, b| {
-            a.display_name()
-                .to_lowercase()
-                .cmp(&b.display_name().to_lowercase())
-        }),
     }
 }
 
@@ -258,7 +258,7 @@ fn parse_porcelain(input: &str) -> Vec<RawWorktree> {
     results
 }
 
-fn compute_folder_label(wt_path: &Path, repo_name: &str) -> String {
+pub(crate) fn compute_folder_label(wt_path: &Path, repo_name: &str) -> String {
     let base = wt_path
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -297,6 +297,41 @@ fn read_last_commit(wt_path: &Path) -> (i64, String) {
         }
         _ => (0, "(no commits)".to_string()),
     }
+}
+
+fn read_created_ts(wt_path: &Path) -> i64 {
+    std::fs::symlink_metadata(wt_path.join(".git"))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Counts commits on HEAD not reachable from the base branch.
+fn read_ahead_count(wt_path: &Path, remote: &str, branch: &str) -> (Option<usize>, String) {
+    if !wt_path.exists() {
+        return (None, String::new());
+    }
+    for base in [format!("{remote}/{branch}"), branch.to_string()] {
+        let out = Command::new("git")
+            .args([
+                "-C",
+                &wt_path.to_string_lossy(),
+                "rev-list",
+                "--count",
+                &format!("{base}..HEAD"),
+            ])
+            .output();
+        if let Ok(o) = out {
+            if o.status.success() {
+                if let Ok(n) = String::from_utf8_lossy(&o.stdout).trim().parse::<usize>() {
+                    return (Some(n), base);
+                }
+            }
+        }
+    }
+    (None, String::new())
 }
 
 fn read_status_counts(wt_path: &Path) -> (usize, usize, usize) {
@@ -399,8 +434,9 @@ mod tests {
             copy_files: vec![],
         };
 
-        let snap = scan_repo(&repo_cfg);
-        assert!(snap.valid);
+        let global: TwiglyConfig = toml::from_str("").unwrap();
+        let snap = scan_repo(&repo_cfg, &global);
+        assert!(snap.error.is_none());
         assert_eq!(snap.worktrees.len(), 2);
 
         let wt = snap
@@ -412,5 +448,7 @@ mod tests {
         assert_eq!(wt.staged_count, 1);
         assert_eq!(wt.last_commit_msg, "first commit");
         assert_eq!(wt.folder_label, "WORK-99/repo1");
+        assert_eq!(wt.ahead_count, Some(0));
+        assert_eq!(wt.base_ref, "main");
     }
 }

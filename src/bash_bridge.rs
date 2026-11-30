@@ -22,7 +22,7 @@ pub struct OutputLine {
 #[derive(Debug, Clone)]
 pub enum BridgeEvent {
     Line(OutputLine),
-    Finished { exit_code: i32, refresh_needed: bool },
+    Finished { exit_code: i32 },
 }
 
 /// Locates `twigly-wt.sh` in priority order:
@@ -68,7 +68,6 @@ pub fn locate_bash_script() -> Option<PathBuf> {
 /// streams every stdout/stderr line as `BridgeEvent`s.
 pub fn spawn_script(
     args: Vec<String>,
-    refresh_on_success: bool,
     on_update: impl Fn() + Send + Sync + 'static,
 ) -> Receiver<BridgeEvent> {
     let (tx, rx) = mpsc::channel();
@@ -82,10 +81,7 @@ pub fn spawn_script(
                     stream: LogStream::Stderr,
                     text: "[err] Could not locate scripts/twigly-wt.sh".to_string(),
                 }));
-                let _ = tx.send(BridgeEvent::Finished {
-                    exit_code: 1,
-                    refresh_needed: false,
-                });
+                let _ = tx.send(BridgeEvent::Finished { exit_code: 1 });
                 on_update();
                 return;
             }
@@ -124,10 +120,7 @@ pub fn spawn_script(
                     stream: LogStream::Stderr,
                     text: format!("[err] Failed to launch bash: {e}"),
                 }));
-                let _ = tx.send(BridgeEvent::Finished {
-                    exit_code: 1,
-                    refresh_needed: false,
-                });
+                let _ = tx.send(BridgeEvent::Finished { exit_code: 1 });
                 on_update();
                 return;
             }
@@ -177,10 +170,7 @@ pub fn spawn_script(
             stream: LogStream::System,
             text: format!("--- exited with code {exit_code} ---"),
         }));
-        let _ = tx.send(BridgeEvent::Finished {
-            exit_code,
-            refresh_needed: refresh_on_success && exit_code == 0,
-        });
+        let _ = tx.send(BridgeEvent::Finished { exit_code });
         on_update();
     });
 
@@ -255,6 +245,7 @@ pub fn build_rename_args(
     new_name: &str,
     mode: &str,
     exact_from: Option<&Path>,
+    dest_base: &Path,
 ) -> Vec<String> {
     let mut args = Vec::new();
     if preflight_only {
@@ -263,10 +254,7 @@ pub fn build_rename_args(
     args.push("rename".to_string());
     args.push(format!("--old-name={old_name}"));
     args.push(format!("--new-name={new_name}"));
-    args.push(format!(
-        "--dest-base={}",
-        config.expanded_worktree_base().to_string_lossy()
-    ));
+    args.push(format!("--dest-base={}", dest_base.to_string_lossy()));
     args.push(format!("--mode={mode}"));
 
     if let Some(p) = exact_from {
