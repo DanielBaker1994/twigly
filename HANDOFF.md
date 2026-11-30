@@ -51,7 +51,6 @@ twigly and murmur-youtube.
 - **Commits on `main` (no git remote configured, so nothing pushed):** GUI redesign (`d2b1bd8`), start-hidden/focus/Spotlight-reopen + per-repo `copy_files` (`cedb91d`), plus docs.
 - **Tests:** `cargo test` 9 passed; `./tests/test_twigly_wt.sh` 24 passed (also under macOS `/bin/bash` 3.2).
 - **Config:** now `~/external/twigly.toml` (per-machine, outside Git). It was created from the starter template with no repos; add them via **Add repository…**. The earlier test config (which managed this repo itself, with `worktree_base = "/tmp"`) was renamed to `~/.config/twigly/config.toml.old`. `/private/tmp/FOLDER-1234/worktrees` (branch `FOLDER-1234`) still exists.
-- **Installed app:** `/Applications/Twigly.app` is still the *old* build (it was running during this session). Run `make install` to replace it.
 
 ### GUI layout (src/gui/)
 
