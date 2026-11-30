@@ -852,39 +852,39 @@ Subcommands:
   preflight  Run safety checks only for any subcommand (exit 0=clear, 2=blocked)
 
 Common Options:
-  -r, --root <path>            Add a repo root (repeatable)
-      --roots <p1,p2,...>      Add one or more repo roots (comma-separated or space-separated until next --flag)
+  -r, --root=<path>            Add a repo root (repeatable)
+      --roots=<p1,p2,...>      Add one or more repo roots (comma-separated, or space-separated with --roots p1 p2)
       --zoxide / --no-zoxide   Enable/disable zoxide registration (default: enabled if zoxide is installed)
       --dry-run                Print commands without executing them
   -h, --help                   Show this help
 
 Create Options:
-  --name <branch>              Worktree & branch name (e.g. WORKNAME-1234)
-  --dest <dir>                 Destination directory (e.g. ~/jira/WORKNAME-1234)
-  --base <branch>              Base branch to branch off (default: auto-detect origin/HEAD or main)
-  --remote <name>              Remote name (default: origin)
+  --name=<branch>              Worktree & branch name (e.g. WORKNAME-1234)
+  --dest=<dir>                 Destination directory (e.g. ~/jira/WORKNAME-1234)
+  --base=<branch>              Base branch to branch off (default: auto-detect origin/HEAD or main)
+  --remote=<name>              Remote name (default: origin)
   --no-fetch                   Skip git fetch before creating worktree
-  --copy-file <relpath>        Copy untracked file from repo root if present (repeatable, e.g. .env)
+  --copy-file=<relpath>        Copy untracked file from repo root if present (repeatable, e.g. --copy-file=.env)
   --zoxide-add-parent          Also register the parent --dest directory in zoxide
   --exact-dest                 For single-repo creates, use --dest directly without appending repo name
 
 Rename Options:
-  --old-name <name>            Existing branch or worktree folder name
-  --new-name <name>            New branch and/or folder name
-  --dest-base <dir>            Optional base directory for folder rename (e.g. ~/jira)
-  --from <path>                Match an exact worktree path (single-repo)
-  --mode <sync|branch-only|folder-only>  Default: sync
+  --old-name=<name>            Existing branch or worktree folder name
+  --new-name=<name>            New branch and/or folder name
+  --dest-base=<dir>            Optional base directory for folder rename (e.g. ~/jira)
+  --from=<path>                Match an exact worktree path (single-repo)
+  --mode=<sync|branch-only|folder-only>  Default: sync
 
 Move Options:
-  --name <name>                Existing branch or worktree folder name
-  --from <path>                Exact worktree path to move
-  --new-dest <dir>             New destination directory
+  --name=<name>                Existing branch or worktree folder name
+  --from=<path>                Exact worktree path to move
+  --new-dest=<dir>             New destination directory
   --exact-dest                 For single-repo moves, use --new-dest directly
 
 Delete Options:
-  --name <name>                Existing branch or worktree folder name
-  --path <path>                Exact worktree path to delete
-  --stash <message>            Stash dirty changes with a descriptive name before deleting
+  --name=<name>                Existing branch or worktree folder name
+  --path=<path>                Exact worktree path to delete
+  --stash=<message>            Stash dirty changes with a descriptive name before deleting
   --delete-branch              Also delete the local git branch
   --force                      Force removal of dirty worktree / unmerged branch
 EOF
@@ -892,77 +892,108 @@ EOF
 
 parse_args() {
   while [[ $# -gt 0 ]]; do
-    case "$1" in
+    local opt="$1"
+    local val=""
+    local has_eq=0
+    if [[ "$opt" == --*=* ]]; then
+      val="${opt#*=}"
+      opt="${opt%%=*}"
+      has_eq=1
+    fi
+
+    case "$opt" in
       -r|--root)
-        [[ $# -lt 2 ]] && { log_err "$1 requires a value"; exit 1; }
-        add_roots_arg "$2"
-        shift 2
+        if [[ "$has_eq" -eq 1 ]]; then
+          add_roots_arg "$val"
+          shift
+        else
+          [[ $# -lt 2 ]] && { log_err "$opt requires a value"; exit 1; }
+          add_roots_arg "$2"
+          shift 2
+        fi
         ;;
       --roots)
-        shift
-        if [[ $# -eq 0 || "$1" == -* ]]; then
-          log_err "--roots requires at least one path"
-          exit 1
-        fi
-        while [[ $# -gt 0 && "$1" != -* ]]; do
-          add_roots_arg "$1"
+        if [[ "$has_eq" -eq 1 ]]; then
+          [[ -z "$val" ]] && { log_err "--roots requires at least one path"; exit 1; }
+          add_roots_arg "$val"
           shift
-        done
+        else
+          shift
+          if [[ $# -eq 0 || "$1" == -* ]]; then
+            log_err "--roots requires at least one path"
+            exit 1
+          fi
+          while [[ $# -gt 0 && "$1" != -* ]]; do
+            add_roots_arg "$1"
+            shift
+          done
+        fi
         ;;
       --name)
-        [[ $# -lt 2 ]] && { log_err "--name requires a value"; exit 1; }
-        WT_NAME="$2"
-        shift 2
+        if [[ "$has_eq" -eq 1 ]]; then WT_NAME="$val"; shift; else
+          [[ $# -lt 2 ]] && { log_err "--name requires a value"; exit 1; }
+          WT_NAME="$2"; shift 2
+        fi
         ;;
       --old-name)
-        [[ $# -lt 2 ]] && { log_err "--old-name requires a value"; exit 1; }
-        OLD_NAME="$2"
-        shift 2
+        if [[ "$has_eq" -eq 1 ]]; then OLD_NAME="$val"; shift; else
+          [[ $# -lt 2 ]] && { log_err "--old-name requires a value"; exit 1; }
+          OLD_NAME="$2"; shift 2
+        fi
         ;;
       --new-name)
-        [[ $# -lt 2 ]] && { log_err "--new-name requires a value"; exit 1; }
-        NEW_NAME="$2"
-        shift 2
+        if [[ "$has_eq" -eq 1 ]]; then NEW_NAME="$val"; shift; else
+          [[ $# -lt 2 ]] && { log_err "--new-name requires a value"; exit 1; }
+          NEW_NAME="$2"; shift 2
+        fi
         ;;
       --dest|--new-dest)
-        [[ $# -lt 2 ]] && { log_err "$1 requires a value"; exit 1; }
-        DEST_DIR="$2"
-        shift 2
+        if [[ "$has_eq" -eq 1 ]]; then DEST_DIR="$val"; shift; else
+          [[ $# -lt 2 ]] && { log_err "$opt requires a value"; exit 1; }
+          DEST_DIR="$2"; shift 2
+        fi
         ;;
       --dest-base)
-        [[ $# -lt 2 ]] && { log_err "--dest-base requires a value"; exit 1; }
-        DEST_BASE="$2"
-        shift 2
+        if [[ "$has_eq" -eq 1 ]]; then DEST_BASE="$val"; shift; else
+          [[ $# -lt 2 ]] && { log_err "--dest-base requires a value"; exit 1; }
+          DEST_BASE="$2"; shift 2
+        fi
         ;;
       --from|--path)
-        [[ $# -lt 2 ]] && { log_err "$1 requires a value"; exit 1; }
-        EXACT_FROM="$2"
-        shift 2
+        if [[ "$has_eq" -eq 1 ]]; then EXACT_FROM="$val"; shift; else
+          [[ $# -lt 2 ]] && { log_err "$opt requires a value"; exit 1; }
+          EXACT_FROM="$2"; shift 2
+        fi
         ;;
       --base)
-        [[ $# -lt 2 ]] && { log_err "--base requires a value"; exit 1; }
-        BASE_BRANCH="$2"
-        shift 2
+        if [[ "$has_eq" -eq 1 ]]; then BASE_BRANCH="$val"; shift; else
+          [[ $# -lt 2 ]] && { log_err "--base requires a value"; exit 1; }
+          BASE_BRANCH="$2"; shift 2
+        fi
         ;;
       --remote)
-        [[ $# -lt 2 ]] && { log_err "--remote requires a value"; exit 1; }
-        REMOTE_NAME="$2"
-        shift 2
+        if [[ "$has_eq" -eq 1 ]]; then REMOTE_NAME="$val"; shift; else
+          [[ $# -lt 2 ]] && { log_err "--remote requires a value"; exit 1; }
+          REMOTE_NAME="$2"; shift 2
+        fi
         ;;
       --mode)
-        [[ $# -lt 2 ]] && { log_err "--mode requires a value"; exit 1; }
-        RENAME_MODE="$2"
-        shift 2
+        if [[ "$has_eq" -eq 1 ]]; then RENAME_MODE="$val"; shift; else
+          [[ $# -lt 2 ]] && { log_err "--mode requires a value"; exit 1; }
+          RENAME_MODE="$2"; shift 2
+        fi
         ;;
       --copy-file)
-        [[ $# -lt 2 ]] && { log_err "--copy-file requires a value"; exit 1; }
-        COPY_FILES+=("$2")
-        shift 2
+        if [[ "$has_eq" -eq 1 ]]; then COPY_FILES+=("$val"); shift; else
+          [[ $# -lt 2 ]] && { log_err "--copy-file requires a value"; exit 1; }
+          COPY_FILES+=("$2"); shift 2
+        fi
         ;;
       --stash)
-        [[ $# -lt 2 ]] && { log_err "--stash requires a descriptive message"; exit 1; }
-        STASH_MSG="$2"
-        shift 2
+        if [[ "$has_eq" -eq 1 ]]; then STASH_MSG="$val"; shift; else
+          [[ $# -lt 2 ]] && { log_err "--stash requires a descriptive message"; exit 1; }
+          STASH_MSG="$2"; shift 2
+        fi
         ;;
       --no-fetch)
         NO_FETCH=1

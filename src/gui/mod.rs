@@ -316,6 +316,11 @@ impl TwiglyApp {
             self.trigger_scan(ctx);
         }
 
+        let cmd_n = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N));
+        if cmd_n && self.modal.is_none() && self.running_job.is_none() {
+            self.open_create_modal();
+        }
+
         let esc = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         if esc {
             if self.modal.is_some() {
@@ -375,18 +380,29 @@ impl TwiglyApp {
     }
 
     fn render_header(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        let header_resp = ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Twigly")
-                    .size(16.0)
-                    .strong()
-                    .color(ACCENT_MINT),
-            );
-            ui.label(
-                RichText::new("multi-repo worktrees")
-                    .size(11.5)
-                    .color(TEXT_MUTED),
-            );
+        ui.horizontal(|ui| {
+            let title_resp = ui
+                .add(
+                    egui::Label::new(
+                        RichText::new("Twigly")
+                            .size(16.0)
+                            .strong()
+                            .color(ACCENT_MINT),
+                    )
+                    .sense(egui::Sense::drag()),
+                );
+            let sub_resp = ui
+                .add(
+                    egui::Label::new(
+                        RichText::new("multi-repo worktrees")
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                    )
+                    .sense(egui::Sense::drag()),
+                );
+            if title_resp.drag_started() || sub_resp.drag_started() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
@@ -396,8 +412,23 @@ impl TwiglyApp {
                 );
                 ui.separator();
 
-                if ui.button("TOML").on_hover_text(self.config_state.path().to_string_lossy()).clicked() {
-                    macos::open_in_default_editor(self.config_state.path());
+                let toml_path = self.config_state.path().to_path_buf();
+                if ui
+                    .button("Copy TOML Path")
+                    .on_hover_text(format!("Copy {}", toml_path.display()))
+                    .clicked()
+                {
+                    macos::copy_to_clipboard(&toml_path.to_string_lossy());
+                    self.status_toast = Some(format!("Copied {}", toml_path.display()));
+                }
+
+                if ui
+                    .button("Open TOML")
+                    .on_hover_text(toml_path.to_string_lossy())
+                    .clicked()
+                {
+                    macos::open_in_default_editor(&toml_path);
+                    self.status_toast = Some(format!("Opened {}", toml_path.display()));
                 }
 
                 let refresh_label = if self.is_scanning { "Scanning..." } else { "Refresh" };
@@ -416,18 +447,17 @@ impl TwiglyApp {
                 {
                     self.open_create_modal();
                 }
+
+                // Only the remaining empty spacer between the title and buttons is draggable
+                let spacer = ui.allocate_response(
+                    Vec2::new(ui.available_width().max(0.0), 22.0),
+                    egui::Sense::drag(),
+                );
+                if spacer.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
             });
         });
-
-        // Allow dragging the chromeless window from the top header bar
-        let drag_sense = ui.interact(
-            header_resp.response.rect,
-            ui.id().with("header_drag"),
-            egui::Sense::drag(),
-        );
-        if drag_sense.drag_started() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        }
     }
 
     fn render_config_alert(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) -> bool {
@@ -457,9 +487,18 @@ impl TwiglyApp {
                                 if let Err(e) = write_starter_config(&path) {
                                     self.status_toast = Some(format!("Error: {e}"));
                                 } else {
+                                    macos::copy_to_clipboard(&path.to_string_lossy());
                                     macos::open_in_default_editor(&path);
                                     self.reload_config(ctx);
+                                    self.status_toast = Some(format!(
+                                        "Created & copied path: {}",
+                                        path.display()
+                                    ));
                                 }
+                            }
+                            if ui.button("Copy Path").clicked() {
+                                macos::copy_to_clipboard(&path.to_string_lossy());
+                                self.status_toast = Some(format!("Copied {}", path.display()));
                             }
                             if ui.button("Link External TOML...").clicked() {
                                 if let Some(picked) = rfd::FileDialog::new()
@@ -502,6 +541,10 @@ impl TwiglyApp {
                         ui.horizontal(|ui| {
                             if ui.button("Open twigly.toml").clicked() {
                                 macos::open_in_default_editor(&path);
+                            }
+                            if ui.button("Copy Path").clicked() {
+                                macos::copy_to_clipboard(&path.to_string_lossy());
+                                self.status_toast = Some(format!("Copied {}", path.display()));
                             }
                             if ui.button("Link Different External TOML...").clicked() {
                                 if let Some(picked) = rfd::FileDialog::new()

@@ -38,47 +38,47 @@ Completely independent of the GUI and TOML config—just pass explicit arguments
 
 | Flag | Description |
 | :--- | :--- |
-| `--roots <p1> <p2> ...` or `--roots a,b,c` | Target repo roots (space- or comma-separated) |
-| `-r, --root <path>` | Add a single repo root (repeatable) |
+| `--roots=<p1,p2,...>` | Target repo roots (comma-separated, or space-separated with `--roots p1 p2`) |
+| `-r, --root=<path>` | Add a single repo root (repeatable) |
 | `--no-zoxide` | Disable `zoxide` add/remove (enabled by default whenever `zoxide` is installed) |
 | `--dry-run` | Print the exact `git` / `zoxide` commands without executing them |
 
 ### Operation Options
 
-- **`create`**: `--name <branch>` `--dest <dir>` `[--base main]` `[--remote origin]` `[--no-fetch]` `[--copy-file .env]` `[--zoxide-add-parent]` `[--exact-dest]`
-- **`rename`**: `--old-name <old>` `--new-name <new>` `[--dest-base ~/jira]` `[--mode sync|branch-only|folder-only]` `[--from <exact_path>]`
-- **`move`**: `--name <name>` (or `--from <exact_path>`) `--new-dest <dir>` `[--exact-dest]`
-- **`delete`**: `--name <name>` (or `--path <exact_path>`) `[--stash "reason"]` `[--delete-branch]` `[--force]`
+- **`create`**: `--name=<branch>` `--dest=<dir>` `[--base=main]` `[--remote=origin]` `[--no-fetch]` `[--copy-file=.env]` `[--zoxide-add-parent]` `[--exact-dest]`
+- **`rename`**: `--old-name=<old>` `--new-name=<new>` `[--dest-base=~/jira]` `[--mode=sync|branch-only|folder-only]` `[--from=<exact_path>]`
+- **`move`**: `--name=<name>` (or `--from=<exact_path>`) `--new-dest=<dir>` `[--exact-dest]`
+- **`delete`**: `--name=<name>` (or `--path=<exact_path>`) `[--stash="reason"]` `[--delete-branch]` `[--force]`
 
 ### Quick Examples
 
 ```bash
 # 1. Create a worktree across 3 repos at once (~/jira/WORKNAME-1234/{repo1,repo2,repo3})
 twigly create \
-  --name WORKNAME-1234 \
-  --dest ~/jira/WORKNAME-1234 \
-  --roots ~/code/repo1 ~/code/repo2 ~/code/repo3 \
-  --copy-file .env
+  --name=WORKNAME-1234 \
+  --dest=~/jira/WORKNAME-1234 \
+  --roots=~/code/repo1,~/code/repo2,~/code/repo3 \
+  --copy-file=.env
 
 # 2. Check preflight blockers before mutating anything
 twigly preflight create \
-  --name WORKNAME-1234 \
-  --dest ~/jira/WORKNAME-1234 \
-  --roots ~/code/repo1,~/code/repo2,~/code/repo3
+  --name=WORKNAME-1234 \
+  --dest=~/jira/WORKNAME-1234 \
+  --roots=~/code/repo1,~/code/repo2,~/code/repo3
 
 # 3. Rename both branch and folder together across multiple repos
 twigly rename \
-  --old-name WORKNAME-1234 \
-  --new-name WORKNAME-5678 \
-  --dest-base ~/jira \
-  --roots ~/code/repo1 ~/code/repo2 \
-  --mode sync
+  --old-name=WORKNAME-1234 \
+  --new-name=WORKNAME-5678 \
+  --dest-base=~/jira \
+  --roots=~/code/repo1,~/code/repo2 \
+  --mode=sync
 
 # 4. Delete worktree across repos, stashing dirty changes with a descriptive message
 twigly delete \
-  --name WORKNAME-5678 \
-  --roots ~/code/repo1 ~/code/repo2 ~/code/repo3 \
-  --stash "wip before cleanup" \
+  --name=WORKNAME-5678 \
+  --roots=~/code/repo1,~/code/repo2,~/code/repo3 \
+  --stash="wip before cleanup" \
   --delete-branch
 ```
 

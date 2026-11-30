@@ -91,10 +91,10 @@ PATH="${MOCK_BIN}:${PATH}" "$TWIGLY" preflight create \
 assert_eq "0" "$?" "preflight create succeeds across 3 repos"
 
 PATH="${MOCK_BIN}:${PATH}" "$TWIGLY" create \
-  --name WORK-1001 \
-  --dest "${JIRA}/WORK-1001" \
-  --roots "${R1},${R2},${R3}" \
-  --copy-file .env >/dev/null
+  --name=WORK-1001 \
+  --dest="${JIRA}/WORK-1001" \
+  --roots="${R1},${R2},${R3}" \
+  --copy-file=.env >/dev/null
 assert_exists "${JIRA}/WORK-1001/repo1/.git" "repo1 worktree created"
 assert_exists "${JIRA}/WORK-1001/repo2/.git" "repo2 worktree created"
 assert_exists "${JIRA}/WORK-1001/repo3/.git" "repo3 worktree created"
@@ -115,11 +115,11 @@ assert_eq "2" "$rc" "duplicate create blocked with exit code 2"
 
 printf '\n--- Test 3: Sync Rename (branch + folder) across 3 repos ---\n'
 PATH="${MOCK_BIN}:${PATH}" "$TWIGLY" rename \
-  --old-name WORK-1001 \
-  --new-name WORK-2002 \
-  --dest-base "$JIRA" \
-  --roots "$R1" "$R2" "$R3" \
-  --mode sync >/dev/null
+  --old-name=WORK-1001 \
+  --new-name=WORK-2002 \
+  --dest-base="$JIRA" \
+  --roots="${R1},${R2},${R3}" \
+  --mode=sync >/dev/null
 assert_not_exists "${JIRA}/WORK-1001" "old ticket parent dir cleaned up"
 assert_exists "${JIRA}/WORK-2002/repo1/.git" "repo1 moved to WORK-2002"
 assert_exists "${JIRA}/WORK-2002/repo3/.git" "repo3 moved to WORK-2002"

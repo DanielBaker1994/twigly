@@ -205,26 +205,23 @@ pub fn build_create_args(
         args.push("preflight".to_string());
     }
     args.push("create".to_string());
-    args.push("--name".to_string());
-    args.push(name.to_string());
-    args.push("--dest".to_string());
-    args.push(dest_dir.to_string_lossy().to_string());
+    args.push(format!("--name={name}"));
+    args.push(format!("--dest={}", dest_dir.to_string_lossy()));
 
-    for repo in repos {
-        args.push("--root".to_string());
-        args.push(repo.expanded_path().to_string_lossy().to_string());
-    }
+    let joined_roots = repos
+        .iter()
+        .map(|r| r.expanded_path().to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    args.push(format!("--roots={joined_roots}"));
 
     if let Some(base) = base_override {
         if !base.trim().is_empty() {
-            args.push("--base".to_string());
-            args.push(base.trim().to_string());
+            args.push(format!("--base={}", base.trim()));
         }
     } else if repos.len() == 1 {
-        args.push("--base".to_string());
-        args.push(repos[0].effective_branch(config).to_string());
-        args.push("--remote".to_string());
-        args.push(repos[0].effective_remote(config).to_string());
+        args.push(format!("--base={}", repos[0].effective_branch(config)));
+        args.push(format!("--remote={}", repos[0].effective_remote(config)));
     }
 
     if !fetch {
@@ -236,8 +233,7 @@ pub fn build_create_args(
     for repo in repos {
         for f in &repo.copy_files {
             if seen.insert(f.clone()) {
-                args.push("--copy-file".to_string());
-                args.push(f.clone());
+                args.push(format!("--copy-file={f}"));
             }
         }
     }
@@ -265,24 +261,24 @@ pub fn build_rename_args(
         args.push("preflight".to_string());
     }
     args.push("rename".to_string());
-    args.push("--old-name".to_string());
-    args.push(old_name.to_string());
-    args.push("--new-name".to_string());
-    args.push(new_name.to_string());
-    args.push("--dest-base".to_string());
-    args.push(config.expanded_worktree_base().to_string_lossy().to_string());
-    args.push("--mode".to_string());
-    args.push(mode.to_string());
+    args.push(format!("--old-name={old_name}"));
+    args.push(format!("--new-name={new_name}"));
+    args.push(format!(
+        "--dest-base={}",
+        config.expanded_worktree_base().to_string_lossy()
+    ));
+    args.push(format!("--mode={mode}"));
 
     if let Some(p) = exact_from {
-        args.push("--from".to_string());
-        args.push(p.to_string_lossy().to_string());
+        args.push(format!("--from={}", p.to_string_lossy()));
     }
 
-    for root in roots {
-        args.push("--root".to_string());
-        args.push(root.to_string_lossy().to_string());
-    }
+    let joined_roots = roots
+        .iter()
+        .map(|r| r.to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    args.push(format!("--roots={joined_roots}"));
 
     if !config.zoxide.enabled {
         args.push("--no-zoxide".to_string());
@@ -307,22 +303,21 @@ pub fn build_delete_args(
     }
     args.push("delete".to_string());
     if let Some(p) = exact_path {
-        args.push("--path".to_string());
-        args.push(p.to_string_lossy().to_string());
+        args.push(format!("--path={}", p.to_string_lossy()));
     } else {
-        args.push("--name".to_string());
-        args.push(name.to_string());
+        args.push(format!("--name={name}"));
     }
 
-    for root in roots {
-        args.push("--root".to_string());
-        args.push(root.to_string_lossy().to_string());
-    }
+    let joined_roots = roots
+        .iter()
+        .map(|r| r.to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    args.push(format!("--roots={joined_roots}"));
 
     if let Some(msg) = stash_msg {
         if !msg.trim().is_empty() {
-            args.push("--stash".to_string());
-            args.push(msg.trim().to_string());
+            args.push(format!("--stash={}", msg.trim()));
         }
     }
 
