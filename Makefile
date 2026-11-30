@@ -6,7 +6,7 @@
 #   make uninstall   stop, remove the app, the CLI link and its privacy grants
 #   make clean       wipe target/ (cargo + bundle) and workspace junk
 #   make test        Bash CLI integration tests + Rust unit tests
-#   make release TAG=vX.Y.Z   zip the app and publish a GitHub release
+#   make release     push, build, and replace THE GitHub release (tag latest) — after every push
 
 APP_NAME    := Twigly
 APP_BUNDLE  := target/bundle/$(APP_NAME).app
@@ -40,10 +40,20 @@ test-bash:
 test-rust:
 	cargo test
 
-release: bundle
-	@test -n "$(TAG)" || { echo "usage: make release TAG=vX.Y.Z"; exit 1; }
-	@ditto -c -k --norsrc --keepParent "$(APP_BUNDLE)" target/bundle/Twigly.zip
-	gh release create "$(TAG)" target/bundle/Twigly.zip --title "$(TAG)" --notes "macOS build"
+# Publish THE release: one per app, tag `latest`, every older release deleted.
+# Rule: run after every change pushed to main (AGENTS.md). Built + signed HERE with the
+# stable cert, so other Macs keep their privacy grants across updates
+# (~/.dotfiles apps/apps-update.sh installs it).
+release:
+	@git diff --quiet HEAD || { echo "release: commit your changes first"; exit 1; }
+	@git push -q origin HEAD
+	@./scripts/bundle_macos.sh
+	@rm -f "target/bundle/Twigly.zip" && ditto -c -k --norsrc --keepParent "$(APP_BUNDLE)" "target/bundle/Twigly.zip"
+	@for t in $$(gh release list --limit 100 --json tagName -q '.[].tagName'); do gh release delete "$$t" -y --cleanup-tag; done
+	@gh release create latest "target/bundle/Twigly.zip" --target "$$(git rev-parse HEAD)" --latest \
+	  --title "Twigly $$(git rev-parse --short HEAD)" \
+	  --notes "Built $$(date '+%Y-%m-%d %H:%M %Z') from $$(git rev-parse HEAD). Install/update: apps-update (~/.dotfiles)."
+	@echo "released Twigly $$(git rev-parse --short HEAD)"
 
 help:
 	@sed -n '1,9p' Makefile | sed 's/^# \{0,1\}//'
