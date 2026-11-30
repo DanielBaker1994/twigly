@@ -103,6 +103,17 @@ assert_eq "SECRET=repo1" "$(cat "${JIRA}/WORK-1001/repo1/.env")" ".env contents 
 assert_eq "1" "$(grep -c "uncommitted root edit" "${R1}/README.md")" "dirty root repo1 untouched"
 assert_eq "3" "$(grep -c "^add " "$ZOXIDE_LOG")" "zoxide add called 3 times"
 
+printf '\n--- Test 1b: --copy-file-for copies only into the named repo ---\n'
+"$TWIGLY" create \
+  --name=WORK-1500 \
+  --dest="${JIRA}/WORK-1500" \
+  --roots="${R2},${R3}" \
+  --no-zoxide \
+  --copy-file-for="${R2}::.env" >/dev/null
+assert_exists "${JIRA}/WORK-1500/repo2/.env" ".env copied into repo2 (targeted)"
+assert_not_exists "${JIRA}/WORK-1500/repo3/.env" ".env not copied into repo3"
+"$TWIGLY" delete --name=WORK-1500 --roots="${R2},${R3}" --force --delete-branch --no-zoxide >/dev/null
+
 printf '\n--- Test 2: Preflight blocks duplicate create ---\n'
 set +e
 "$TWIGLY" preflight create \

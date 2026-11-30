@@ -218,13 +218,13 @@ pub fn build_create_args(
         args.push("--no-fetch".to_string());
     }
 
-    // Collect union of configured copy_files across selected repos
-    let mut seen = std::collections::HashSet::new();
+    // Each repo's copy_files apply to that repo only.
     for repo in repos {
         for f in &repo.copy_files {
-            if seen.insert(f.clone()) {
-                args.push(format!("--copy-file={f}"));
-            }
+            args.push(format!(
+                "--copy-file-for={}::{f}",
+                repo.expanded_path().to_string_lossy()
+            ));
         }
     }
 

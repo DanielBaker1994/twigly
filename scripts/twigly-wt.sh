@@ -38,6 +38,7 @@ DEST_BASE=""
 EXACT_FROM=""
 ROOTS=()
 COPY_FILES=()
+COPY_FOR=()   # entries: <normalized-root>::<relpath>
 
 # Preflight counters
 PREFLIGHT_BLOCKERS=0
@@ -693,10 +694,23 @@ do_create() {
       run_cmd git -C "$root" worktree add -b "$WT_NAME" "$target_path" "$start_point"
     fi
 
-    # Copy configured untracked files (e.g. .env) if present in root
+    # Copy configured untracked files (e.g. .env) if present in root:
+    # every --copy-file, plus --copy-file-for entries targeting this root.
+    local rels=()
     if [[ "${#COPY_FILES[@]}" -gt 0 ]]; then
+      rels=("${COPY_FILES[@]}")
+    fi
+    if [[ "${#COPY_FOR[@]}" -gt 0 ]]; then
+      local entry
+      for entry in "${COPY_FOR[@]}"; do
+        if [[ "${entry%%::*}" == "$root" ]]; then
+          rels+=("${entry#*::}")
+        fi
+      done
+    fi
+    if [[ "${#rels[@]}" -gt 0 ]]; then
       local rel
-      for rel in "${COPY_FILES[@]}"; do
+      for rel in "${rels[@]}"; do
         local src="${root}/${rel}"
         local dst="${target_path}/${rel}"
         if [[ -f "$src" ]]; then
@@ -865,6 +879,8 @@ Create Options:
   --remote=<name>              Remote name (default: origin)
   --no-fetch                   Skip git fetch before creating worktree
   --copy-file=<relpath>        Copy untracked file from repo root if present (repeatable, e.g. --copy-file=.env)
+  --copy-file-for=<root>::<relpath>
+                               Like --copy-file, but only for that one repo root (repeatable)
   --zoxide-add-parent          Also register the parent --dest directory in zoxide
   --exact-dest                 For single-repo creates, use --dest directly without appending repo name
 
@@ -988,6 +1004,18 @@ parse_args() {
           [[ $# -lt 2 ]] && { log_err "--copy-file requires a value"; exit 1; }
           COPY_FILES+=("$2"); shift 2
         fi
+        ;;
+      --copy-file-for)
+        local spec
+        if [[ "$has_eq" -eq 1 ]]; then spec="$val"; shift; else
+          [[ $# -lt 2 ]] && { log_err "--copy-file-for requires <root>::<relpath>"; exit 1; }
+          spec="$2"; shift 2
+        fi
+        if [[ "$spec" != *"::"* ]]; then
+          log_err "--copy-file-for expects <root>::<relpath>, got: ${spec}"
+          exit 1
+        fi
+        COPY_FOR+=("$(normalize_path "${spec%%::*}")::${spec#*::}")
         ;;
       --stash)
         if [[ "$has_eq" -eq 1 ]]; then STASH_MSG="$val"; shift; else

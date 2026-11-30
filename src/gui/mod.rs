@@ -135,6 +135,7 @@ struct TwiglyApp {
 
     snap: Option<snapshot::Snapshotter>,
     snap_scene_done: bool,
+    frame_count: u64,
 }
 
 impl TwiglyApp {
@@ -146,6 +147,8 @@ impl TwiglyApp {
                 None
             }
         };
+
+        macos::install_reopen_handler(ctx.clone());
 
         let config_path = resolve_config_path();
         let config_state = load_config(&config_path);
@@ -175,6 +178,7 @@ impl TwiglyApp {
             status: None,
             snap: snapshot::Snapshotter::from_env(),
             snap_scene_done: false,
+            frame_count: 0,
         };
         app.trigger_scan(&ctx);
         app
@@ -254,6 +258,11 @@ impl TwiglyApp {
                 TrayAction::OpenConfig => macos::open_in_default_editor(self.config_state.path()),
                 TrayAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             }
+        }
+
+        if macos::take_reopen_request() {
+            eprintln!("[twigly] reopen requested; showing window");
+            self.set_visible(ctx, true);
         }
 
         let mut config_changed = false;
@@ -1006,6 +1015,15 @@ impl TwiglyApp {
                     self.dialog = Some(Dialog::Rename(d));
                 }
             }
+            "add" => {
+                if let (Some(cfg), Some(t)) = (self.config_state.config(), first) {
+                    if let Some(repo) = t.missing_repos.first().cloned() {
+                        self.dialog = Some(Dialog::Create(CreateDlg::add_to_task(
+                            cfg, t.name, repo, t.folder,
+                        )));
+                    }
+                }
+            }
             "repos" => self.show_repos = true,
             "log" => {
                 self.log_open = true;
@@ -1052,6 +1070,16 @@ impl eframe::App for TwiglyApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // eframe always shows the window after painting the first frame,
+        // ignoring `with_visible(false)`; re-hide it when we start in the menu bar.
+        self.frame_count += 1;
+        if self.frame_count == 2 && !self.window_visible {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+        if self.frame_count <= 2 {
+            ctx.request_repaint();
+        }
+
         self.poll_background(ctx);
         self.run_screenshot_scene();
         let mut intents = self.handle_shortcuts(ctx);
