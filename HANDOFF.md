@@ -4,10 +4,12 @@
 
 After every change that lands on `main`: commit, then **`make release`**. It pushes, builds and
 signs the app on this Mac with the stable `kitchen-sink codesign` cert, and REPLACES the one
-GitHub release (new tag `r<commits>-<sha>` published first, then every older release deleted). Other Macs never build: they
-install and update only from that release with `apps-update` (`~/.dotfiles/apps/apps-update.sh`:
-sudo once, stop, swap /Applications, login items, permission panes). No versioned
-(`vX.Y.Z`) releases. Same rule in bansho, twigly and murmur-youtube.
+GitHub release (new tag `r<commits>-<sha>` published first, then every older release deleted),
+so `releases/latest/download/<zip>` is always the newest build. Other Macs never clone or
+build: `apps-update` (`~/.dotfiles/apps/apps-update.sh`) installs from that release. `make
+install` here builds the same zip and hands it to `apps-update` — ONE install path for every
+Mac; never add another install script. No versioned (`vX.Y.Z`) releases. Same rule in bansho,
+twigly and murmur-youtube.
 
 > **Note to the next agent:** The GUI was redesigned on 2026-11-29 around *tasks* (one card per ticket, one row per repo) with live preflight checks in the dialogs. See §3. Use the `TWIGLY_SCREENSHOT` harness (README → "Reviewing the UI without clicking") to see any UI change before claiming it works.
 
@@ -27,11 +29,10 @@ sudo once, stop, swap /Applications, login items, permission panes). No versione
 
 | Path | Purpose |
 | :--- | :--- |
-| [Makefile](file:///Users/danielbaker/twigly/Makefile) | `make`, `make install` (password once, build, stop, swap /Applications, CLI link, launch), `make uninstall`, `make clean`, `make test`, `make help` |
+| [Makefile](file:///Users/danielbaker/twigly/Makefile) | `make`, `make install` (build + zip → `apps-update`), `make clean`, `make test`, `make help` |
 | [Cargo.toml](file:///Users/danielbaker/twigly/Cargo.toml) | Rust dependencies (`eframe`/`egui` 0.31, `tray-icon` 0.20, `notify` 8, `rfd` 0.15, `objc2` 0.6 / `objc2-app-kit` 0.3, `serde`/`toml`, `chrono`, `image`) |
 | [scripts/twigly-wt.sh](file:///Users/danielbaker/twigly/scripts/twigly-wt.sh) | Standalone Bash 3.2+ / 5+ CLI (`preflight`, `create`, `rename`, `move`, `delete`); supports `--arg=val` and `--arg val`; `zoxide` enabled by default and skipped gracefully if not installed |
 | [scripts/bundle_macos.sh](file:///Users/danielbaker/twigly/scripts/bundle_macos.sh) | Builds release binary, assembles a fresh `target/bundle/Twigly.app` (icon, `Info.plist` with `LSUIElement = true`, `Resources/twigly-wt.sh`, photos), `xattr -cr`, signs with the stable identity (Developer ID › first keychain cert, i.e. the shared `kitchen-sink codesign` › ad-hoc) and verifies. Never touches /Applications |
-| [scripts/install.sh](file:///Users/danielbaker/twigly/scripts/install.sh) | `install` / `uninstall` / `stop`: sudo up front, build first, stop every `twigly` process, `ditto` into /Applications, verify, lsregister, `~/.local/bin/twigly` link, launch |
 | [tests/test_twigly_wt.sh](file:///Users/danielbaker/twigly/tests/test_twigly_wt.sh) | 22-assertion integration test suite for `twigly-wt.sh` across 3 temp repos (`repo1`, `repo2`, `repo3`) |
 | [src/main.rs](file:///Users/danielbaker/twigly/src/main.rs) | Entrypoint; starts hidden in menu bar by default (`--show` opens window immediately) |
 | [src/config.rs](file:///Users/danielbaker/twigly/src/config.rs) | TOML resolution (`$TWIGLY_CONFIG` → `~/.config/twigly/config_path` → `~/external/twigly.toml` → legacy `~/.config/twigly/config.toml`), starter template, `add_repo_to_config`, and the `notify` file watcher |
