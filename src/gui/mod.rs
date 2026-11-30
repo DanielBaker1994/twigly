@@ -74,6 +74,7 @@ enum Intent {
     RenameSelected(TaskGroup),
     ToggleSelect(PathBuf),
     ClearSelection(Vec<PathBuf>),
+    SelectAll(Vec<PathBuf>),
     Delete { task: TaskGroup, only: Option<WorktreeEntry> },
     Reveal(PathBuf),
     Terminal(PathBuf),
@@ -513,6 +514,7 @@ impl TwiglyApp {
                     self.selected.insert(p);
                 }
             }
+            Intent::SelectAll(paths) => self.selected.extend(paths),
             Intent::ClearSelection(paths) => {
                 for p in paths {
                     self.selected.remove(&p);
@@ -1306,6 +1308,14 @@ fn task_card(
 
         // Title row
         ui.horizontal(|ui| {
+            if selectable {
+                let all = ticked.len() == task.members.len();
+                let tip = if all { "Untick all" } else { "Tick all repos" };
+                if tick_box(ui, all, tip) {
+                    let paths = task.members.iter().map(|m| m.path.clone()).collect();
+                    out.push(if all { Intent::ClearSelection(paths) } else { Intent::SelectAll(paths) });
+                }
+            }
             let title = ui
                 .add(
                     egui::Label::new(RichText::new(&task.name).size(SIZE_TASK).color(TEXT).strong())
