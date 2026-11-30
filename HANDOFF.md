@@ -1,6 +1,6 @@
 # Twigly — Handoff Document
 
-> **Note to the next agent (Opus) reviewing this repo:** Treat all changes here with a grain of salt and verify everything directly. The initial implementation had a glaring `egui` hit-testing bug (a header drag rect overlaid on top of the header buttons, breaking clicks on first launch), the GUI styling is utilitarian/unpolished and needs a real visual/UX pass, and the earlier CLI test left `/tmp/FOLDER-1234/worktrees` checked out on branch `FOLDER-1234` (which immediately tripped the duplicate-create preflight when the user tested `FOLDER-1234` in the GUI). Audit both the Rust GUI and the Bash script critically.
+> **Note to the next agent:** The GUI was redesigned on 2026-11-29 around *tasks* (one card per ticket, one row per repo) with live preflight checks in the dialogs. See §3. Use the `TWIGLY_SCREENSHOT` harness (README → "Reviewing the UI without clicking") to see any UI change before claiming it works.
 
 ---
 
@@ -27,7 +27,7 @@
 | [src/config.rs](file:///Users/danielbaker/worktrees/src/config.rs) | External TOML resolution (`$TWIGLY_CONFIG` → `~/.config/twigly/config_path` → `~/.config/twigly/config.toml`), starter TOML with commented examples, and `notify` live file watcher |
 | [src/discovery.rs](file:///Users/danielbaker/worktrees/src/discovery.rs) | Parallel read-only scanner (`git worktree list --porcelain`, `git log -1 --format=%ct%x00%s`, `git status --porcelain=v1`) + sort by last commit time |
 | [src/bash_bridge.rs](file:///Users/danielbaker/worktrees/src/bash_bridge.rs) | Locates `twigly-wt.sh`, translates TOML settings into `--arg=val` CLI arguments, spawns `bash`, and streams stdout/stderr lines to the GUI |
-| [src/gui/mod.rs](file:///Users/danielbaker/worktrees/src/gui/mod.rs) | Main `egui` UI: chromeless panel, header bar, config alert banner, filter/sort bar, grouped worktree list, Create/Rename/Delete modals with preflight box, bottom Bash output drawer |
+| [src/gui/](file:///Users/danielbaker/worktrees/src/gui/) | `egui` UI. See the table in §3 |
 | [src/gui/tray.rs](file:///Users/danielbaker/worktrees/src/gui/tray.rs) | macOS menu bar icon (`assets/tray_icon.png` template image) + right-click menu (`Open Twigly`, `Reload Config`, `Open twigly.toml`, `Quit Twigly`) |
 | [src/gui/macos.rs](file:///Users/danielbaker/worktrees/src/gui/macos.rs) | AppKit `activateIgnoringOtherApps` / `hide`, `open -t` editor launch, and `pbcopy` clipboard helper |
 | [assets/tray_icon.svg](file:///Users/danielbaker/worktrees/assets/tray_icon.svg) | Vector source for the tiny-twigs-on-a-branch icon (`assets/tray_icon.png` 36x36 monochrome template, `assets/app_icon.png` 256x256 Spotlight icon) |
@@ -35,30 +35,34 @@
 
 ---
 
-## 3. Current Local Test State
+## 3. Current State (updated 2026-11-29)
 
-- **Git repo:** `/Users/danielbaker/worktrees` was initialized on `main` (`git log -1`: `95406c9 Initial Twigly commit`). Note that subsequent edits (`Makefile`, `--arg=val`, GUI drag fix, `HANDOFF.md`) are currently **uncommitted** in the working tree.
-- **Existing test worktree:** `/private/tmp/FOLDER-1234/worktrees` (branch `FOLDER-1234`) currently exists from the CLI test, which is why creating `FOLDER-1234` again triggers the duplicate preflight blocker (`exit code 2`).
-- **Default test config written:** `~/.config/twigly/config.toml` was created pointing to `/Users/danielbaker/worktrees` with `worktree_base = "/tmp"`.
-- **Automated test status:**
-  - `./tests/test_twigly_wt.sh`: 22 passed, 0 failed.
-  - `cargo test`: 4 passed, 0 failed.
-  - `make`: builds `target/bundle/Twigly.app` (1 minor dead-code warning on `RepoSnapshot::valid` in `src/discovery.rs`).
+- **Commits on `main` (no git remote configured, so nothing pushed):** GUI redesign (`d2b1bd8`), start-hidden/focus/Spotlight-reopen + per-repo `copy_files` (`cedb91d`), plus docs.
+- **Tests:** `cargo test` 9 passed; `./tests/test_twigly_wt.sh` 24 passed (also under macOS `/bin/bash` 3.2).
+- **Leftover from the earlier session:** `/private/tmp/FOLDER-1234/worktrees` (branch `FOLDER-1234`) still exists, and `~/.config/twigly/config.toml` still points at this repo with `worktree_base = "/tmp"`. Neither was touched.
+- **Installed app:** `/Applications/Twigly.app` is still the *old* build (it was running during this session). Run `make install` to replace it.
 
----
+### GUI layout (src/gui/)
 
-## 4. Known Issues & Areas That Need Work
+| File | Role |
+| :--- | :--- |
+| `mod.rs` | App state, background polling (scan, preflight job, action job), header / toolbar / task cards / repos section / status bar / log, and the `Intent` pattern: views push intents, applied after drawing |
+| `dialogs.rs` | Create / Add-to-repo / Rename / Delete modals. `Checks` debounces (250 ms) and re-runs `twigly-wt.sh preflight …` whenever the args change, and the primary button only enables on exit 0 |
+| `model.rs` | Groups worktrees into `TaskGroup`s by branch (or ticket folder when detached), plain-language status phrases, and parses/groups script output lines (`[ok] [repo] msg`) into checks, with path shortening |
+| `theme.rs` | Palette, SF Pro / SF Mono loading (falls back to egui fonts), custom-painted icons, `Btn`, pills |
+| `snapshot.rs` | `TWIGLY_SCREENSHOT` harness: renders a scene, saves a PNG, exits. `*-run` scenes inject Enter to run real operations |
+| `macos.rs` | Activation (`activate` + make key window), Finder/Terminal/editor/clipboard helpers, Spotlight reopen hook |
 
-1. **GUI Visual Polish & UX (High Priority):**
-   - The current `egui` UI in `src/gui/mod.rs` looks crude/generic—default `egui` widgets, cramped spacing, basic borders, rough modal layout, and unrefined typography/hierarchy. Needs a proper visual redesign (or evaluation of whether `egui` styling/custom widgets vs. another native/webview approach gives the Ghostty/Raycast-level polish the user expects).
-2. **macOS Spotlight Reopen & Window Behavior:**
-   - Currently `activate_app()` is wired to tray clicks, but macOS `applicationShouldHandleReopen:hasVisibleWindows:` (clicking the app in Spotlight/Applications while it's already running hidden in the menu bar) is **not** explicitly hooked into the `NSApplicationDelegate` yet—verify how `winit`/`eframe` behaves when re-launched from Spotlight.
-3. **Window Dragging & Focus:**
-   - The header drag-overlay bug was patched by moving `Sense::drag()` onto the title labels and the empty spacer, but verify full window dragging, resizing, and keyboard focus (`Esc` when a `TextEdit` is focused vs. unfocused, `Cmd+W` behavior).
-4. **Menu Bar Icon & Visual Check:**
-   - `assets/tray_icon.png` and `assets/app_icon.png` were generated via a quick Python SDF script and have **not** been visually inspected on an actual macOS menu bar in Light/Dark mode.
-5. **Multi-Repo Per-Repo Branch/Remote Overrides in GUI:**
-   - In `src/bash_bridge.rs`, `build_create_args` only passes `--base` / `--remote` automatically when `repos.len() == 1` (for multi-repo creates, it relies on `twigly-wt.sh`'s `detect_default_branch` unless the user types a base override). If different repos in `twigly.toml` have different `default_branch` / `remote` values, verify whether that matches expectations.
-6. **Clean up minor compiler warning & uncommitted changes:**
-   - `RepoSnapshot::valid` in `src/discovery.rs` emits a `dead_code` warning in release builds.
-   - Review `git status` and commit or clean up `/tmp/FOLDER-1234/worktrees` as desired.
+### Verified this session (demo repos in a scratch dir, via the screenshot harness)
+- Create (3 repos), Add-to-repo, Rename (sync: branch + folder), and Delete (dirty → named stash, folders removed, branch kept) all ran end to end through the real dialog code path.
+- With the bundled `.app`: it starts hidden; a second `open` (Spotlight-style) fires the reopen handler, the app becomes active, and the panel becomes the key window.
+
+## 4. Known Issues & Next Steps
+
+1. **eframe quirk:** eframe always shows the window after the first frame. `mod.rs` re-hides it on frame 2, so there may be a one-frame flash at launch (not observed; the app isn't active at that point).
+2. **Activation was checked only via `open`.** A real tray click and a real Spotlight launch weren't driven (no accessibility or screen-recording access here). The code path is the same one `open` exercised.
+3. **Per-repo base/remote:** `twigly-wt.sh` takes one `--base` / `--remote` for every root. Multi-repo creates rely on `detect_default_branch` per repo, unless the user types a base in the dialog's Options. A per-root `--base-for` (like `--copy-file-for`) would fix repos with different default branches or remotes.
+4. **Dark theme only.** There's no light-mode palette yet (all colours live in `theme.rs`).
+5. **Tray icon** (`assets/tray_icon.png`) still hasn't been visually checked in a real menu bar, light or dark.
+6. Script messages use the repo **folder** name (`basename(root)`) while the GUI uses the TOML `name`. They differ if you name a repo differently from its folder.
+7. Clippy style lints remain: too-many-arguments on the arg builders, and large enum variants.

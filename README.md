@@ -20,6 +20,29 @@ make install SIGN_IDENTITY="Your Cert Name"
 
 ---
 
+## Using the menu bar app
+
+Twigly starts hidden in the menu bar. Click the twig icon (or open Twigly from Spotlight) to show the panel.
+
+- **Tasks, not repos.** Each card is one *task*: a branch name such as `PAY-1234` checked out as a worktree in each repo, side by side under `<worktree_base>/PAY-1234/`. Each repo gets one row in the card, saying what's in it: `2 commits ahead`, `1 modified · 3 new files`, or `no changes yet`. A repo that's in your config but not in the task shows **Add to <repo>**.
+- **New task (⌘N).** Type a name and pick repos. Twigly re-runs `twigly-wt.sh preflight` as you type and lists what will happen per repo. **Create** is only enabled once the checks pass.
+- **Rename / Delete.** Use the `⋯` menu on a card to act on the whole task, or the `⋯` on a row to act on one repo only. The delete dialog asks whether to stash or discard uncommitted changes, and whether to delete the branch too. Both dialogs show live checks before you confirm.
+- **Status bar and log.** The bottom bar shows the result of the last action. **Show log** (⌘L) lists the exact `git` commands that ran and their output.
+- **Repositories.** The collapsible section at the bottom shows each repo's main checkout: its branch and whether it has changes.
+- Shortcuts: ⌘N new task · ⌘F search · ⌘R refresh · ⌘L log · Esc close dialog / clear search / hide · ⌘W hide · ⌘Q quit.
+
+### Reviewing the UI without clicking (development)
+
+```bash
+# Scenes: main (default), create, create-dup, delete, rename, add, repos, log
+TWIGLY_CONFIG=/path/to/test.toml TWIGLY_SCREENSHOT=/tmp/shot.png \
+  TWIGLY_SCREENSHOT_SCENE=create cargo run -- --show
+```
+
+Twigly renders the window, saves one frame as a PNG and exits. Scenes ending in `-run` (for example `create-run`) also press Enter in the dialog, so the real create/rename/delete runs end to end. Use those against throwaway repos only. `TWIGLY_SCREENSHOT_TASK=<name>` picks which task the scene targets.
+
+---
+
 ## Headless Bash CLI (`twigly` / `scripts/twigly-wt.sh`)
 
 Completely independent of the GUI and TOML config—just pass explicit arguments.
@@ -45,7 +68,7 @@ Completely independent of the GUI and TOML config—just pass explicit arguments
 
 ### Operation Options
 
-- **`create`**: `--name=<branch>` `--dest=<dir>` `[--base=main]` `[--remote=origin]` `[--no-fetch]` `[--copy-file=.env]` `[--zoxide-add-parent]` `[--exact-dest]`
+- **`create`**: `--name=<branch>` `--dest=<dir>` `[--base=main]` `[--remote=origin]` `[--no-fetch]` `[--copy-file=.env]` `[--copy-file-for=<root>::.env]` `[--zoxide-add-parent]` `[--exact-dest]`
 - **`rename`**: `--old-name=<old>` `--new-name=<new>` `[--dest-base=~/jira]` `[--mode=sync|branch-only|folder-only]` `[--from=<exact_path>]`
 - **`move`**: `--name=<name>` (or `--from=<exact_path>`) `--new-dest=<dir>` `[--exact-dest]`
 - **`delete`**: `--name=<name>` (or `--path=<exact_path>`) `[--stash="reason"]` `[--delete-branch]` `[--force]`
@@ -88,7 +111,7 @@ twigly delete \
 
 Twigly resolves its TOML config in order:
 1. `TWIGLY_CONFIG` environment variable
-2. `~/.config/twigly/config_path` (pointer file storing an external path, set via **Link External TOML...** in the GUI)
+2. `~/.config/twigly/config_path` (pointer file storing an external path, set via **⋯ → Use a different config file…** in the GUI)
 3. `~/.config/twigly/config.toml`
 
-If no TOML exists on first launch, Twigly alerts you and can generate a starter `twigly.toml` filled with commented-out examples. External edits reload live in the GUI without restarting.
+If no TOML exists on first launch, Twigly shows a setup screen and can generate a starter `twigly.toml` filled with commented-out examples. External edits reload live in the GUI without restarting.

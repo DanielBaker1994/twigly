@@ -199,16 +199,12 @@ impl TwiglyApp {
     }
 
     fn trigger_scan(&mut self, ctx: &egui::Context) {
-        let Some(cfg) = self.config_state.config().cloned() else {
+        let Some(cfg) = self.config_state.config().cloned().filter(|c| !c.repos.is_empty()) else {
             self.snapshots.clear();
             self.tasks.clear();
+            self.has_scanned = true;
             return;
         };
-        if cfg.repos.is_empty() {
-            self.snapshots.clear();
-            self.tasks.clear();
-            return;
-        }
         if self.is_scanning {
             return;
         }
