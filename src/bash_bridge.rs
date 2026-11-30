@@ -210,7 +210,11 @@ pub fn build_create_args(
             args.push(format!("--base={}", base.trim()));
         }
     } else if repos.len() == 1 {
-        args.push(format!("--base={}", repos[0].effective_branch(config)));
+        // Only pass --base when one is configured; otherwise the script detects
+        // it per repo (remote HEAD → main → master).
+        if let Some(branch) = repos[0].effective_branch(config) {
+            args.push(format!("--base={branch}"));
+        }
         args.push(format!("--remote={}", repos[0].effective_remote(config)));
     }
 
@@ -230,8 +234,6 @@ pub fn build_create_args(
 
     if !config.zoxide.enabled {
         args.push("--no-zoxide".to_string());
-    } else if config.zoxide.add_ticket_root {
-        args.push("--zoxide-add-parent".to_string());
     }
 
     args

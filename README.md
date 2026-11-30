@@ -29,6 +29,7 @@ Twigly starts hidden in the menu bar. Click the twig icon (or open Twigly from S
 - **Rename / Delete.** Each card has a **Rename** button (or double-click the task name), which renames the branch and folder in every repo. **Delete** is in the card's `⋯` menu; a row's `⋯` menu deletes from one repo only. The delete dialog asks whether to stash or discard uncommitted changes, and whether to delete the branch too. Both dialogs show live checks before you confirm.
 - **Status bar and log.** The bottom bar shows the result of the last action. **Show log** (⌘L) lists the exact `git` commands that ran and their output.
 - **Repositories.** The collapsible section at the bottom shows each repo's main checkout: its branch and whether it has changes.
+- The panel floats above other windows and stays open when you click elsewhere. It only closes with **Esc**, the **✕** button, **⌘W**, or the menu bar icon.
 - Shortcuts: ⌘N new task · ⌘F search · ⌘R refresh · ⌘L log · Esc close dialog / clear search / hide · ⌘W hide · ⌘Q quit.
 
 ### Reviewing the UI without clicking (development)
@@ -63,12 +64,12 @@ Completely independent of the GUI and TOML config—just pass explicit arguments
 | :--- | :--- |
 | `--roots=<p1,p2,...>` | Target repo roots (comma-separated, or space-separated with `--roots p1 p2`) |
 | `-r, --root=<path>` | Add a single repo root (repeatable) |
-| `--no-zoxide` | Disable `zoxide` add/remove (enabled by default whenever `zoxide` is installed) |
+| `--no-zoxide` | Disable `zoxide` add/remove (enabled by default whenever `zoxide` is installed). Only the task folder (e.g. `~/jira/PAY-1234`) is registered, never the repo worktrees inside it |
 | `--dry-run` | Print the exact `git` / `zoxide` commands without executing them |
 
 ### Operation Options
 
-- **`create`**: `--name=<branch>` `--dest=<dir>` `[--base=main]` `[--remote=origin]` `[--no-fetch]` `[--copy-file=.env]` `[--copy-file-for=<root>::.env]` `[--zoxide-add-parent]` `[--exact-dest]`
+- **`create`**: `--name=<branch>` `--dest=<dir>` `[--base=<branch>]` `[--remote=origin]` `[--no-fetch]` `[--copy-file=.env]` `[--copy-file-for=<root>::.env]` `[--exact-dest]`. Without `--base`, each repo's base is detected (remote HEAD → `main` → `master`). `--base=main` or `--base=master` falls back to the other in repos that only have one
 - **`rename`**: `--old-name=<old>` `--new-name=<new>` `[--dest-base=~/jira]` `[--mode=sync|branch-only|folder-only]` `[--from=<exact_path>]`
 - **`move`**: `--name=<name>` (or `--from=<exact_path>`) `--new-dest=<dir>` `[--exact-dest]`
 - **`delete`**: `--name=<name>` (or `--path=<exact_path>`) `[--stash="reason"]` `[--delete-branch]` `[--force]`
@@ -126,6 +127,6 @@ worktree_base = "~/jira"        # tasks go to ~/jira/<TASK>/<repo>
 name = "api"
 path = "~/code/api"
 copy_files = [".env"]           # copied into this repo's new worktrees only
-# default_branch = "main"
+# default_branch = "main"     # unset = auto-detect; main/master fall back to each other
 # remote = "origin"
 ```

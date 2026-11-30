@@ -325,10 +325,12 @@ impl CreateDlg {
 
             // Options (collapsed by default, with a summary of the defaults).
             let base_desc = if self.base_override.trim().is_empty() {
-                if repos.len() == 1 {
-                    repos[0].effective_branch(cfg).to_string()
-                } else {
-                    "each repo's default branch".to_string()
+                match repos.as_slice() {
+                    [one] => one
+                        .effective_branch(cfg)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| "its default branch (main or master)".to_string()),
+                    _ => "each repo's default branch (main or master)".to_string(),
                 }
             } else {
                 self.base_override.trim().to_string()
@@ -343,7 +345,7 @@ impl CreateDlg {
                         ui.label(RichText::new("Start from branch").color(TEXT_DIM));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.base_override)
-                                .hint_text(RichText::new("default").color(TEXT_FAINT))
+                                .hint_text(RichText::new("auto: main or master").color(TEXT_FAINT))
                                 .desired_width(160.0),
                         );
                     });

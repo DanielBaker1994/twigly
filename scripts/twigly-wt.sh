@@ -137,12 +137,32 @@ is_git_repo() {
   [[ -d "$dir" ]] && git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1
 }
 
+# True if <branch> exists as refs/remotes/<remote>/<branch> or refs/heads/<branch>.
+branch_ref_exists() {
+  local root="$1" remote="$2" branch="$3"
+  git -C "$root" show-ref --verify --quiet "refs/remotes/${remote}/${branch}" \
+    || git -C "$root" show-ref --verify --quiet "refs/heads/${branch}"
+}
+
+# Resolves the base branch for a repo. Works whether the repo uses `main` or
+# `master` (a requested main/master that doesn't exist falls back to the other),
+# so one config/--base value works across repos with different defaults.
+# Order: --base if it exists → remote HEAD → main → master → current branch.
 detect_default_branch() {
   local root="$1"
   local remote="$2"
   if [[ -n "$BASE_BRANCH" ]]; then
-    printf '%s\n' "$BASE_BRANCH"
-    return 0
+    if branch_ref_exists "$root" "$remote" "$BASE_BRANCH"; then
+      printf '%s\n' "$BASE_BRANCH"
+      return 0
+    fi
+    case "$BASE_BRANCH" in
+      main|master) ;;  # fall through to auto-detection below
+      *)
+        printf '%s\n' "$BASE_BRANCH"
+        return 0
+        ;;
+    esac
   fi
   local symref=""
   symref="$(git -C "$root" symbolic-ref --short "refs/remotes/${remote}/HEAD" 2>/dev/null || true)"
@@ -150,13 +170,14 @@ detect_default_branch() {
     printf '%s\n' "${symref#"${remote}/"}"
     return 0
   fi
-  if git -C "$root" show-ref --verify --quiet "refs/heads/main"; then
-    printf 'main\n'
-  elif git -C "$root" show-ref --verify --quiet "refs/heads/master"; then
-    printf 'master\n'
-  else
-    git -C "$root" symbolic-ref --short HEAD 2>/dev/null || printf 'main\n'
-  fi
+  local candidate
+  for candidate in main master; do
+    if branch_ref_exists "$root" "$remote" "$candidate"; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  git -C "$root" symbolic-ref --short HEAD 2>/dev/null || printf 'main\n'
 }
 
 # Finds worktree info for a repo root matching a branch name, folder basename,
@@ -656,6 +677,8 @@ do_create() {
   norm_dest="$(normalize_path "$DEST_DIR")"
   if [[ ! -d "$norm_dest" ]]; then
     run_cmd mkdir -p "$norm_dest"
+    # Re-resolve now that it exists (symlinked parents, e.g. /var → /private/var).
+    norm_dest="$(normalize_path "$norm_dest")"
   fi
 
   local root
@@ -723,18 +746,17 @@ do_create() {
       done
     fi
 
-    zoxide_add_path "$target_path"
     log_ok "[${repo_name}] Worktree created at ${target_path}"
   done
 
-  if [[ "$ZOXIDE_ADD_PARENT" -eq 1 ]]; then
-    zoxide_add_path "$norm_dest"
-  fi
+  # Register only the task folder (e.g. ~/jira/PAY-1234), not each repo inside it.
+  zoxide_add_path "$norm_dest"
 }
 
 do_rename() {
   preflight_rename || return $?
 
+  local old_folder="" new_folder=""
   local root
   for root in "${ROOTS[@]}"; do
     local repo_name
@@ -763,12 +785,19 @@ do_rename() {
         [[ ! -d "$new_parent" ]] && run_cmd mkdir -p "$new_parent"
         run_cmd git -C "$root" worktree move "$wt_path" "$new_path"
         cleanup_empty_parent "$wt_path"
-        zoxide_remove_path "$wt_path"
-        zoxide_add_path "$new_path"
+        zoxide_remove_path "$wt_path"   # drop any per-repo entry from older versions
+        old_folder="$(dirname "$wt_path")"
+        new_folder="$(dirname "$new_path")"
         log_ok "[${repo_name}] Moved ${wt_path} -> ${new_path}"
       fi
     fi
   done
+
+  # zoxide tracks the task folder only.
+  if [[ -n "$new_folder" && "$old_folder" != "$new_folder" ]]; then
+    [[ ! -d "$old_folder" ]] && zoxide_remove_path "$old_folder"
+    zoxide_add_path "$new_folder"
+  fi
 }
 
 do_move() {
@@ -796,9 +825,12 @@ do_move() {
     run_cmd git -C "$root" worktree move "$wt_path" "$target_path"
     cleanup_empty_parent "$wt_path"
     zoxide_remove_path "$wt_path"
-    zoxide_add_path "$target_path"
+    [[ ! -d "$(dirname "$wt_path")" ]] && zoxide_remove_path "$(dirname "$wt_path")"
     log_ok "[${repo_name}] Moved ${wt_path} -> ${target_path}"
   done
+
+  # zoxide tracks the task folder only.
+  zoxide_add_path "$norm_dest"
 }
 
 do_delete() {
@@ -843,6 +875,8 @@ do_delete() {
 
     zoxide_remove_path "$wt_path"
     cleanup_empty_parent "$wt_path"
+    # Task folder gone (last repo removed) → forget it in zoxide too.
+    [[ ! -d "$(dirname "$wt_path")" ]] && zoxide_remove_path "$(dirname "$wt_path")"
     log_ok "[${repo_name}] Deleted ${wt_path}"
   done
 }
@@ -881,7 +915,7 @@ Create Options:
   --copy-file=<relpath>        Copy untracked file from repo root if present (repeatable, e.g. --copy-file=.env)
   --copy-file-for=<root>::<relpath>
                                Like --copy-file, but only for that one repo root (repeatable)
-  --zoxide-add-parent          Also register the parent --dest directory in zoxide
+  --zoxide-add-parent          (no-op, kept for compatibility: the task folder is always the one registered)
   --exact-dest                 For single-repo creates, use --dest directly without appending repo name
 
 Rename Options:

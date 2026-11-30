@@ -119,7 +119,8 @@ pub fn scan_all_repos(config: &TwiglyConfig) -> Vec<RepoSnapshot> {
 pub fn scan_repo(repo: &RepoConfig, global: &TwiglyConfig) -> RepoSnapshot {
     let root = repo.expanded_path();
     let remote = repo.effective_remote(global).to_string();
-    let branch = repo.effective_branch(global).to_string();
+    let configured = repo.effective_branch(global).map(str::to_string);
+    let base_ref = resolve_base_ref(&root, &remote, configured.as_deref());
     if !root.exists() {
         return RepoSnapshot {
             repo_name: repo.name.clone(),
@@ -173,10 +174,9 @@ pub fn scan_repo(repo: &RepoConfig, global: &TwiglyConfig) -> RepoSnapshot {
             let (staged_count, unstaged_count, untracked_count) = read_status_counts(&wt_path);
             let folder_label = compute_folder_label(&wt_path, &repo.name);
             let created_ts = read_created_ts(&wt_path);
-            let (ahead_count, base_ref) = if is_main {
-                (None, String::new())
-            } else {
-                read_ahead_count(&wt_path, &remote, &branch)
+            let (ahead_count, base_ref) = match (&base_ref, is_main) {
+                (Some(base), false) => (read_ahead_count(&wt_path, base), base.clone()),
+                _ => (None, String::new()),
             };
 
             WorktreeEntry {
@@ -308,30 +308,56 @@ fn read_created_ts(wt_path: &Path) -> i64 {
         .unwrap_or(0)
 }
 
-/// Counts commits on HEAD not reachable from the base branch.
-fn read_ahead_count(wt_path: &Path, remote: &str, branch: &str) -> (Option<usize>, String) {
-    if !wt_path.exists() {
-        return (None, String::new());
+/// Picks the base ref to compare worktrees against, tolerating main/master
+/// differences: the configured branch (remote, then local) if it exists, then
+/// `<remote>/HEAD`, then main and master (remote, then local).
+pub fn resolve_base_ref(root: &Path, remote: &str, configured: Option<&str>) -> Option<String> {
+    let exists = |r: &str| {
+        Command::new("git")
+            .args(["-C", &root.to_string_lossy(), "rev-parse", "--verify", "--quiet"])
+            .arg(format!("{r}^{{commit}}"))
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    };
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(b) = configured {
+        candidates.push(format!("{remote}/{b}"));
+        candidates.push(b.to_string());
     }
-    for base in [format!("{remote}/{branch}"), branch.to_string()] {
-        let out = Command::new("git")
-            .args([
-                "-C",
-                &wt_path.to_string_lossy(),
-                "rev-list",
-                "--count",
-                &format!("{base}..HEAD"),
-            ])
-            .output();
-        if let Ok(o) = out {
-            if o.status.success() {
-                if let Ok(n) = String::from_utf8_lossy(&o.stdout).trim().parse::<usize>() {
-                    return (Some(n), base);
-                }
+    if let Ok(o) = Command::new("git")
+        .args(["-C", &root.to_string_lossy(), "symbolic-ref", "--short"])
+        .arg(format!("refs/remotes/{remote}/HEAD"))
+        .output()
+    {
+        if o.status.success() {
+            let r = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if !r.is_empty() {
+                candidates.push(r);
             }
         }
     }
-    (None, String::new())
+    for b in ["main", "master"] {
+        candidates.push(format!("{remote}/{b}"));
+        candidates.push(b.to_string());
+    }
+    candidates.into_iter().find(|c| exists(c))
+}
+
+/// Counts commits on HEAD not reachable from `base`.
+fn read_ahead_count(wt_path: &Path, base: &str) -> Option<usize> {
+    if !wt_path.exists() {
+        return None;
+    }
+    let out = Command::new("git")
+        .args(["-C", &wt_path.to_string_lossy(), "rev-list", "--count"])
+        .arg(format!("{base}..HEAD"))
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
 fn read_status_counts(wt_path: &Path) -> (usize, usize, usize) {
@@ -450,5 +476,18 @@ mod tests {
         assert_eq!(wt.folder_label, "WORK-99/repo1");
         assert_eq!(wt.ahead_count, Some(0));
         assert_eq!(wt.base_ref, "main");
+
+        // Configured "main" on a master-only repo still resolves (to master).
+        let legacy = dir.path().join("legacy");
+        Command::new("git")
+            .args(["init", "-q", "-b", "master", &legacy.to_string_lossy()])
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", &legacy.to_string_lossy(), "-c", "user.email=t@t", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "i"])
+            .output()
+            .unwrap();
+        assert_eq!(resolve_base_ref(&legacy, "origin", Some("main")).as_deref(), Some("master"));
+        assert_eq!(resolve_base_ref(&legacy, "origin", None).as_deref(), Some("master"));
     }
 }

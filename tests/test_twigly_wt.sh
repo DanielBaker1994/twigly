@@ -5,7 +5,7 @@ set -Eeuo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 TWIGLY="${SCRIPT_DIR}/scripts/twigly-wt.sh"
 
-TMP_ROOT="$(mktemp -d)"
+TMP_ROOT="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
 PASS=0
@@ -101,7 +101,8 @@ assert_exists "${JIRA}/WORK-1001/repo3/.git" "repo3 worktree created"
 assert_exists "${JIRA}/WORK-1001/repo1/.env" ".env copied to repo1 worktree"
 assert_eq "SECRET=repo1" "$(cat "${JIRA}/WORK-1001/repo1/.env")" ".env contents match"
 assert_eq "1" "$(grep -c "uncommitted root edit" "${R1}/README.md")" "dirty root repo1 untouched"
-assert_eq "3" "$(grep -c "^add " "$ZOXIDE_LOG")" "zoxide add called 3 times"
+assert_eq "1" "$(grep -c "^add " "$ZOXIDE_LOG")" "zoxide add called once (task folder only)"
+assert_eq "add ${JIRA}/WORK-1001" "$(grep "^add " "$ZOXIDE_LOG")" "zoxide registers the task folder, not repo subfolders"
 
 printf '\n--- Test 1b: --copy-file-for copies only into the named repo ---\n'
 "$TWIGLY" create \
@@ -136,7 +137,9 @@ assert_exists "${JIRA}/WORK-2002/repo1/.git" "repo1 moved to WORK-2002"
 assert_exists "${JIRA}/WORK-2002/repo3/.git" "repo3 moved to WORK-2002"
 assert_eq "WORK-2002" "$(git -C "${JIRA}/WORK-2002/repo1" symbolic-ref --short HEAD)" "repo1 branch renamed to WORK-2002"
 assert_eq "WORK-2002" "$(git -C "${JIRA}/WORK-2002/repo2" symbolic-ref --short HEAD)" "repo2 branch renamed to WORK-2002"
-assert_eq "3" "$(grep -c "^remove " "$ZOXIDE_LOG")" "zoxide remove called on move"
+assert_eq "1" "$(grep -c "^add ${JIRA}/WORK-2002\$" "$ZOXIDE_LOG")" "zoxide registers renamed task folder"
+assert_eq "1" "$(grep -c "^remove ${JIRA}/WORK-1001\$" "$ZOXIDE_LOG")" "zoxide forgets old task folder"
+assert_eq "0" "$(grep -c "^add .*/WORK-2002/" "$ZOXIDE_LOG")" "no repo subfolders added to zoxide on rename"
 
 printf '\n--- Test 4: Delete blocks on dirty worktree, then succeeds with --stash & --delete-branch ---\n'
 printf 'wip change\n' > "${JIRA}/WORK-2002/repo2/wip.txt"
@@ -177,6 +180,30 @@ set +e
 rc=$?
 set -e
 assert_eq "2" "$rc" "refuses to delete main repo checkout"
+
+printf '\n--- Test 7: main vs master — base resolves either way ---\n'
+MBARE="${TMP_ROOT}/remotes/legacy.git"
+MWORK="${TMP_ROOT}/repos/legacy"
+mkdir -p "$MBARE" "$MWORK"
+git init --bare -b master "$MBARE" >/dev/null 2>&1
+git clone "$MBARE" "$MWORK" >/dev/null 2>&1
+git -C "$MWORK" config user.email "test@twigly.dev"
+git -C "$MWORK" config user.name "Twigly Test"
+git -C "$MWORK" checkout -b master >/dev/null 2>&1 || true
+printf 'legacy\n' > "${MWORK}/README.md"
+git -C "$MWORK" add README.md
+git -C "$MWORK" commit -m "initial commit on master" >/dev/null 2>&1
+git -C "$MWORK" push -u origin master >/dev/null 2>&1
+# Remove origin/HEAD so detection can't rely on it (some clones/tools lack it).
+git -C "$MWORK" remote set-head origin --delete >/dev/null 2>&1 || true
+
+"$TWIGLY" create --name=WORK-7001 --dest="${JIRA}/WORK-7001" --roots="${MWORK},${R1}" --no-zoxide >/dev/null
+assert_exists "${JIRA}/WORK-7001/legacy/.git" "master-only repo: create with auto-detected base"
+assert_exists "${JIRA}/WORK-7001/repo1/.git" "main repo alongside master repo in one task"
+
+"$TWIGLY" create --name=WORK-7002 --dest="${JIRA}/WORK-7002" --roots="${MWORK}" --base=main --no-zoxide >/dev/null
+assert_exists "${JIRA}/WORK-7002/legacy/.git" "--base=main falls back to master when main doesn't exist"
+assert_eq "$(git -C "$MWORK" rev-parse origin/master)" "$(git -C "${JIRA}/WORK-7002/legacy" rev-parse HEAD)" "worktree starts from origin/master"
 
 printf '\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

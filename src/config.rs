@@ -31,7 +31,9 @@ worktree_base = "~/jira"
 # Default Git remote name (can be overridden per repo below).
 # default_remote = "origin"
 
-# Default base branch to fetch and branch off (can be overridden per repo below).
+# Base branch to branch off. Leave unset to auto-detect per repo (remote HEAD,
+# then main, then master) — so main and master repos both just work. If you set
+# main or master and a repo only has the other, Twigly uses the other.
 # default_branch = "main"
 
 # Whether to fetch origin/<default_branch> before creating a worktree (default: true).
@@ -44,9 +46,8 @@ worktree_base = "~/jira"
 # it skips cleanly without blocking any operation.
 enabled = true
 
-# Also register the ticket parent directory (e.g. ~/jira/WORKNAME-1234) in zoxide
-# in addition to each repo worktree subfolder (default: false).
-# add_ticket_root = false
+# Only the task folder (e.g. ~/jira/WORKNAME-1234) is registered, never the
+# repo worktrees inside it.
 
 # =============================================================================
 # Repositories (add at least one [[repos]] entry below)
@@ -83,8 +84,10 @@ pub struct TwiglyConfig {
     pub worktree_base: String,
     #[serde(default = "default_remote")]
     pub default_remote: String,
-    #[serde(default = "default_branch")]
-    pub default_branch: String,
+    /// Base branch for new worktrees. Unset (the default) means "detect per
+    /// repo": remote HEAD, then main, then master.
+    #[serde(default)]
+    pub default_branch: Option<String>,
     #[serde(default = "default_true")]
     pub fetch_on_create: bool,
     #[serde(default)]
@@ -98,15 +101,12 @@ pub struct ZoxideConfig {
     /// Enabled by default; twigly-wt.sh gracefully skips if zoxide is not installed.
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default)]
-    pub add_ticket_root: bool,
 }
 
 impl Default for ZoxideConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            add_ticket_root: false,
         }
     }
 }
@@ -126,10 +126,12 @@ impl RepoConfig {
         expand_path(&self.path)
     }
 
-    pub fn effective_branch<'a>(&'a self, global: &'a TwiglyConfig) -> &'a str {
+    /// Configured base branch, if any (repo setting, else global). `None`
+    /// means auto-detect, which handles both `main` and `master`.
+    pub fn effective_branch<'a>(&'a self, global: &'a TwiglyConfig) -> Option<&'a str> {
         self.default_branch
             .as_deref()
-            .unwrap_or(global.default_branch.as_str())
+            .or(global.default_branch.as_deref())
     }
 
     pub fn effective_remote<'a>(&'a self, global: &'a TwiglyConfig) -> &'a str {
@@ -151,10 +153,6 @@ fn default_worktree_base() -> String {
 
 fn default_remote() -> String {
     "origin".to_string()
-}
-
-fn default_branch() -> String {
-    "main".to_string()
 }
 
 fn default_true() -> bool {
@@ -433,7 +431,6 @@ mod tests {
             ConfigState::EmptyRepos { config, .. } => {
                 assert_eq!(config.worktree_base, "~/jira");
                 assert!(config.zoxide.enabled, "zoxide should default to true");
-                assert!(!config.zoxide.add_ticket_root);
                 assert!(config.fetch_on_create);
                 assert!(config.repos.is_empty());
             }
@@ -467,8 +464,8 @@ default_branch = "develop"
             ConfigState::Loaded { config, .. } => {
                 assert_eq!(config.repos.len(), 2);
                 assert!(config.zoxide.enabled);
-                assert_eq!(config.repos[0].effective_branch(&config), "main");
-                assert_eq!(config.repos[1].effective_branch(&config), "develop");
+                assert_eq!(config.repos[0].effective_branch(&config), None);
+                assert_eq!(config.repos[1].effective_branch(&config), Some("develop"));
                 assert_eq!(config.repos[0].copy_files, vec![".env"]);
             }
             other => panic!("expected Loaded, got {other:?}"),

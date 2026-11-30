@@ -39,6 +39,9 @@ pub fn run_gui(start_visible: bool) -> eframe::Result<()> {
         .with_title("Twigly")
         .with_decorations(false)
         .with_transparent(true)
+        // Float above other apps so clicking elsewhere doesn't bury the panel;
+        // it only goes away via Esc, the ✕ button, ⌘W or the menu bar icon.
+        .with_window_level(egui::WindowLevel::AlwaysOnTop)
         .with_visible(start_visible)
         .with_inner_size([760.0, 700.0])
         .with_min_inner_size([560.0, 420.0])
