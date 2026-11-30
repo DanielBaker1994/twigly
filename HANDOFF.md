@@ -57,6 +57,11 @@
 - Create (3 repos), Add-to-repo, Rename (sync: branch + folder), and Delete (dirty → named stash, folders removed, branch kept) all ran end to end through the real dialog code path.
 - With the bundled `.app`: it starts hidden; a second `open` (Spotlight-style) fires the reopen handler, the app becomes active, and the panel becomes the key window.
 
+### 2026-11-30
+- **Repositories** section is pinned above the scrolling task list (still collapsible).
+- **Multi-select rename:** tasks spanning 2+ repos show a checkbox on each row. Ticking some (not all) swaps the card's Rename for **Rename N selected** + **Clear**, which opens Rename with only the ticked worktrees' roots (the dialog says which repos stay on the old name). The selection is kept by worktree path and pruned after each scan.
+- **Background photo:** `gui/photo.rs` paints a daily rotating Japan photo (`assets/photos`, same set and rule as Ghostty / Home Files: local-day index in filename order) at opacity 0.12, behind slightly see-through cards. It loads from `$TWIGLY_PHOTOS`, then `Twigly.app/Contents/Resources/photos` (copied by `bundle_macos.sh`), then `assets/photos`. Note: `Color32::from_white_alpha` converts via linear space (~3x stronger), so the tint is built premultiplied by hand.
+
 ## 4. Known Issues & Next Steps
 
 1. **eframe quirk:** eframe always shows the window after the first frame. `mod.rs` re-hides it on frame 2, so there may be a one-frame flash at launch (not observed; the app isn't active at that point).

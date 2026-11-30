@@ -46,6 +46,7 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 cp "${ROOT_DIR}/target/release/twigly" "${MACOS_DIR}/twigly"
 cp "${ROOT_DIR}/scripts/twigly-wt.sh" "${RESOURCES_DIR}/twigly-wt.sh"
+cp -R "${ROOT_DIR}/assets/photos" "${RESOURCES_DIR}/photos"   # daily panel background
 chmod +x "${MACOS_DIR}/twigly" "${RESOURCES_DIR}/twigly-wt.sh"
 
 printf '[3/5] Generating AppIcon.icns...\n'

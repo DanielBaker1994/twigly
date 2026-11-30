@@ -40,7 +40,7 @@ TWIGLY_CONFIG=/path/to/test.toml TWIGLY_SCREENSHOT=/tmp/shot.png \
   TWIGLY_SCREENSHOT_SCENE=create cargo run -- --show
 ```
 
-Twigly renders the window, saves one frame as a PNG and exits. Scenes ending in `-run` (for example `create-run`) also press Enter in the dialog, so the real create/rename/delete runs end to end. Use those against throwaway repos only. `TWIGLY_SCREENSHOT_TASK=<name>` picks which task the scene targets.
+Twigly renders the window, saves one frame as a PNG and exits. Scenes ending in `-run` (for example `create-run`) also press Enter in the dialog, so the real create/rename/delete runs end to end. Use those against throwaway repos only. `TWIGLY_SCREENSHOT_TASK=<name>` picks which task the scene targets. Scenes include `create`, `rename`, `delete`, `add`, `repos`, `log`, `select` (ticks two rows) and `rename-selected` (ticks two rows and opens Rename for just those).
 
 ---
 

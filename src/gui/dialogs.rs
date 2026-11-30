@@ -406,6 +406,8 @@ const RENAME_MODES: [(&str, &str, &str); 3] = [
 
 pub struct RenameDlg {
     task: TaskGroup,
+    /// Repos of the task left out of this rename (unticked rows).
+    skipped: Vec<String>,
     pub new_name: String,
     mode: &'static str,
     focus_pending: bool,
@@ -418,11 +420,22 @@ impl RenameDlg {
         Self {
             new_name: task.name.clone(),
             task,
+            skipped: Vec::new(),
             mode: "sync",
             focus_pending: true,
             checks: Checks::default(),
             failure: None,
         }
+    }
+
+    /// Rename only the members of `task` whose paths are in `selected`.
+    pub fn for_selected(mut task: TaskGroup, selected: &HashSet<PathBuf>) -> Self {
+        let (keep, skip): (Vec<_>, Vec<_>) =
+            task.members.drain(..).partition(|m| selected.contains(&m.path));
+        task.members = keep;
+        let mut dlg = Self::new(task);
+        dlg.skipped = skip.into_iter().map(|m| m.repo_name).collect();
+        dlg
     }
 
     fn build_args(&self, cfg: &TwiglyConfig, preflight: bool) -> Option<Vec<String>> {
@@ -461,6 +474,11 @@ impl RenameDlg {
             title(ui, &format!("Rename {}", self.task.name));
             let repos: Vec<&str> = self.task.members.iter().map(|m| m.repo_name.as_str()).collect();
             subtitle(ui, &format!("Applies to {}.", join_names(&repos)));
+            if !self.skipped.is_empty() {
+                let skipped: Vec<&str> = self.skipped.iter().map(String::as_str).collect();
+                let verb = if skipped.len() == 1 { "stays" } else { "stay" };
+                subtitle(ui, &format!("{} {verb} on {}.", join_names(&skipped), self.task.name));
+            }
             ui.add_space(14.0);
 
             field_label(ui, "New name");

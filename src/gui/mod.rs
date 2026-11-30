@@ -1,6 +1,7 @@
 pub mod dialogs;
 pub mod macos;
 pub mod model;
+pub mod photo;
 pub mod snapshot;
 pub mod theme;
 pub mod tray;
@@ -26,6 +27,7 @@ use eframe::egui::{
     self, pos2, vec2, Align, Color32, CornerRadius, FontId, Key, Layout, Margin, Modifiers,
     PopupCloseBehavior, Rect, RichText, Sense, Shape, Stroke, Ui,
 };
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::thread;
@@ -68,6 +70,10 @@ enum Intent {
     NewTask,
     AddToTask { name: String, repo: String, folder: Option<PathBuf> },
     Rename(TaskGroup),
+    /// Rename only the ticked worktrees of a task.
+    RenameSelected(TaskGroup),
+    ToggleSelect(PathBuf),
+    ClearSelection(Vec<PathBuf>),
     Delete { task: TaskGroup, only: Option<WorktreeEntry> },
     Reveal(PathBuf),
     Terminal(PathBuf),
@@ -128,6 +134,9 @@ struct TwiglyApp {
     sort_order: SortOrder,
     changes_only: bool,
     show_repos: bool,
+    /// Ticked worktree rows (by path), for renaming several at once.
+    selected: HashSet<PathBuf>,
+    photo: photo::Photo,
 
     dialog: Option<Dialog>,
     action: Option<ActionJob>,
@@ -174,6 +183,8 @@ impl TwiglyApp {
             sort_order: SortOrder::LastCommitDesc,
             changes_only: false,
             show_repos: false,
+            selected: HashSet::new(),
+            photo: photo::Photo::default(),
             dialog: None,
             action: None,
             preflight: None,
@@ -285,6 +296,9 @@ impl TwiglyApp {
         if let Some(rx) = &self.scan_rx {
             if let Ok(snaps) = rx.try_recv() {
                 self.tasks = group_tasks(&snaps);
+                let live: HashSet<&PathBuf> =
+                    snaps.iter().flat_map(|s| s.worktrees.iter().map(|w| &w.path)).collect();
+                self.selected.retain(|p| live.contains(p));
                 self.snapshots = snaps;
                 self.is_scanning = false;
                 self.has_scanned = true;
@@ -490,6 +504,20 @@ impl TwiglyApp {
                 }
             }
             Intent::Rename(task) => self.dialog = Some(Dialog::Rename(RenameDlg::new(task))),
+            Intent::RenameSelected(task) => {
+                let dlg = RenameDlg::for_selected(task, &self.selected);
+                self.dialog = Some(Dialog::Rename(dlg));
+            }
+            Intent::ToggleSelect(p) => {
+                if !self.selected.remove(&p) {
+                    self.selected.insert(p);
+                }
+            }
+            Intent::ClearSelection(paths) => {
+                for p in paths {
+                    self.selected.remove(&p);
+                }
+            }
             Intent::Delete { task, only } => {
                 self.dialog = Some(Dialog::Delete(DeleteDlg::new(task, only)))
             }
@@ -718,6 +746,11 @@ impl TwiglyApp {
             .collect();
 
         let col = repo_col_width(ui, &self.snapshots);
+        // Repositories are pinned above the (scrolling) task list.
+        if !self.snapshots.is_empty() {
+            self.repos_section(ui, out);
+            ui.add_space(10.0);
+        }
         egui::ScrollArea::vertical()
             .id_salt("task_scroll")
             .auto_shrink([false, false])
@@ -769,13 +802,11 @@ impl TwiglyApp {
                     });
                 } else {
                     for task in &visible {
-                        task_card(ui, task, col, out);
+                        task_card(ui, task, col, &self.selected, out);
                         ui.add_space(10.0);
                     }
                 }
 
-                ui.add_space(6.0);
-                self.repos_section(ui, out);
                 ui.add_space(12.0);
             });
     }
@@ -1073,6 +1104,17 @@ impl TwiglyApp {
                 }
             }
             "repos" => self.show_repos = true,
+            // Tick the first two rows of the task; `rename-selected` also opens the dialog.
+            "select" | "rename-selected" => {
+                if let Some(t) = first {
+                    self.selected.extend(t.members.iter().take(2).map(|m| m.path.clone()));
+                    if snapshot::Snapshotter::scene().starts_with("rename") {
+                        let mut d = RenameDlg::for_selected(t, &self.selected);
+                        d.new_name.push_str("-v2");
+                        self.dialog = Some(Dialog::Rename(d));
+                    }
+                }
+            }
             "log" => {
                 self.log_open = true;
                 self.status = Some(Status {
@@ -1134,10 +1176,13 @@ impl eframe::App for TwiglyApp {
 
         // Rounded window body (the native window itself is transparent).
         let screen = ctx.screen_rect();
-        ctx.layer_painter(egui::LayerId::background()).rect(
+        let bg = ctx.layer_painter(egui::LayerId::background());
+        bg.rect_filled(screen.shrink(0.5), CornerRadius::same(WINDOW_RADIUS), BG);
+        // Today's Japan photo, faint, behind everything (cards are slightly see-through).
+        self.photo.paint(ctx, &bg, screen.shrink(1.0), WINDOW_RADIUS);
+        bg.rect_stroke(
             screen.shrink(0.5),
             CornerRadius::same(WINDOW_RADIUS),
-            BG,
             Stroke::new(1.0, BORDER_HI),
             egui::StrokeKind::Inside,
         );
@@ -1241,7 +1286,21 @@ impl eframe::App for TwiglyApp {
 // Task card
 // ---------------------------------------------------------------------------
 
-fn task_card(ui: &mut Ui, task: &TaskGroup, col: f32, out: &mut Vec<Intent>) {
+fn task_card(
+    ui: &mut Ui,
+    task: &TaskGroup,
+    col: f32,
+    selected: &HashSet<PathBuf>,
+    out: &mut Vec<Intent>,
+) {
+    // Ticking rows only makes sense when the task spans several repos.
+    let selectable = task.members.len() > 1;
+    let ticked: Vec<&WorktreeEntry> = task
+        .members
+        .iter()
+        .filter(|m| selectable && selected.contains(&m.path))
+        .collect();
+    let partial = !ticked.is_empty() && ticked.len() < task.members.len();
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
 
@@ -1290,7 +1349,25 @@ fn task_card(ui: &mut Ui, task: &TaskGroup, col: f32, out: &mut Vec<Intent>) {
                         });
                     }
                 });
-                if ui
+                if partial {
+                    let names: Vec<&str> = ticked.iter().map(|m| m.repo_name.as_str()).collect();
+                    if ui
+                        .add(Btn::new("Clear", Tone::Ghost))
+                        .on_hover_text("Untick all rows")
+                        .clicked()
+                    {
+                        out.push(Intent::ClearSelection(
+                            ticked.iter().map(|m| m.path.clone()).collect(),
+                        ));
+                    }
+                    if ui
+                        .add(Btn::new(format!("Rename {} selected", ticked.len()), Tone::Secondary))
+                        .on_hover_text(format!("Rename {} in {} only", task.name, names.join(", ")))
+                        .clicked()
+                    {
+                        out.push(Intent::RenameSelected(task.clone()));
+                    }
+                } else if ui
                     .add(Btn::new("Rename", Tone::Ghost))
                     .on_hover_text(format!(
                         "Rename {} (branch and folder) in every repo",
@@ -1320,10 +1397,14 @@ fn task_card(ui: &mut Ui, task: &TaskGroup, col: f32, out: &mut Vec<Intent>) {
         ui.add_space(6.0);
 
         for m in &task.members {
-            member_row(ui, task, m, col, out);
+            let tick = selectable.then(|| selected.contains(&m.path));
+            member_row(ui, task, m, col, tick, out);
         }
         for repo in &task.missing_repos {
             row(ui, |ui| {
+                if selectable {
+                    ui.add_space(CHECK_W);
+                }
                 status_dot(ui, TEXT_FAINT, true);
                 fixed_col(ui, col, |ui| {
                     ui.add(egui::Label::new(RichText::new(repo).color(TEXT_FAINT)).truncate());
@@ -1348,8 +1429,41 @@ fn task_card(ui: &mut Ui, task: &TaskGroup, col: f32, out: &mut Vec<Intent>) {
     });
 }
 
-fn member_row(ui: &mut Ui, task: &TaskGroup, m: &WorktreeEntry, col: f32, out: &mut Vec<Intent>) {
+const CHECK_W: f32 = 22.0;
+
+/// A small themed checkbox; returns true when clicked.
+fn tick_box(ui: &mut Ui, on: bool, tooltip: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(CHECK_W - 6.0, 16.0), Sense::click());
+    let resp = resp.on_hover_text(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let r = Rect::from_center_size(rect.center(), vec2(14.0, 14.0));
+    let p = ui.painter();
+    if on {
+        p.rect_filled(r, CornerRadius::same(4), ACCENT);
+        let ink = Stroke::new(1.8, theme::ACCENT_INK);
+        p.line_segment([r.left_center() + vec2(3.0, 0.5), r.center_bottom() + vec2(-1.0, -3.5)], ink);
+        p.line_segment([r.center_bottom() + vec2(-1.0, -3.5), r.right_top() + vec2(-3.0, 3.5)], ink);
+    } else {
+        let color = if resp.hovered() { TEXT_DIM } else { BORDER_HI };
+        p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.2, color), egui::StrokeKind::Inside);
+    }
+    resp.clicked()
+}
+
+fn member_row(
+    ui: &mut Ui,
+    task: &TaskGroup,
+    m: &WorktreeEntry,
+    col: f32,
+    tick: Option<bool>,
+    out: &mut Vec<Intent>,
+) {
     row(ui, |ui| {
+        if let Some(on) = tick {
+            let tip = if on { "Untick" } else { "Tick to rename only some repos" };
+            if tick_box(ui, on, tip) {
+                out.push(Intent::ToggleSelect(m.path.clone()));
+            }
+        }
         let dot = if m.is_prunable {
             DANGER
         } else if m.is_dirty() {
@@ -1466,8 +1580,9 @@ fn worktree_tooltip(m: &WorktreeEntry) -> String {
 // ---------------------------------------------------------------------------
 
 fn card_frame() -> egui::Frame {
+    // Slightly see-through so the background photo shows faintly.
     egui::Frame::NONE
-        .fill(SURFACE)
+        .fill(Color32::from_rgba_unmultiplied(SURFACE.r(), SURFACE.g(), SURFACE.b(), 205))
         .stroke(Stroke::new(1.0, BORDER))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin {
