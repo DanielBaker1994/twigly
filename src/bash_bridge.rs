@@ -79,7 +79,14 @@ pub fn spawn_script(
             None => {
                 let _ = tx.send(BridgeEvent::Line(OutputLine {
                     stream: LogStream::Stderr,
-                    text: "[err] Could not locate scripts/twigly-wt.sh".to_string(),
+                    text: format!(
+                        "[err] Could not locate twigly-wt.sh. Looked for {} (the app bundle), ./scripts/twigly-wt.sh, and PATH",
+                        std::env::current_exe()
+                            .ok()
+                            .and_then(|e| e.parent().map(|p| p.join("../Resources/twigly-wt.sh")))
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| "<unknown exe path>".into())
+                    ),
                 }));
                 let _ = tx.send(BridgeEvent::Finished { exit_code: 1 });
                 on_update();
