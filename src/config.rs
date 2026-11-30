@@ -392,13 +392,20 @@ impl ConfigWatcher {
 
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
             if let Ok(event) = res {
-                let matches = target_name.as_ref().is_none_or(|name| {
-                    event.paths.is_empty()
-                        || event
-                            .paths
-                            .iter()
-                            .any(|p| p.file_name() == Some(name.as_os_str()))
-                });
+                let is_mutation = matches!(
+                    event.kind,
+                    notify::EventKind::Create(_)
+                        | notify::EventKind::Modify(_)
+                        | notify::EventKind::Remove(_)
+                );
+                let matches = is_mutation
+                    && target_name.as_ref().is_none_or(|name| {
+                        event.paths.is_empty()
+                            || event
+                                .paths
+                                .iter()
+                                .any(|p| p.file_name() == Some(name.as_os_str()))
+                    });
                 if matches {
                     let _ = tx.send(());
                 }

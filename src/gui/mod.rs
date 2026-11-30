@@ -11,7 +11,10 @@ use crate::config::{
     add_repo_to_config, load_config, resolve_config_path, save_config_pointer,
     write_starter_config, ConfigState, ConfigWatcher,
 };
-use crate::discovery::{relative_time, scan_all_repos, RepoSnapshot, SortOrder, WorktreeEntry};
+use crate::discovery::{
+    refresh_worktrees, relative_time, scan_all_repos_cached, CachedWorktree, RepoSnapshot,
+    ScanCache, ScanMode, SortOrder, WorktreeEntry,
+};
 use crate::gui::dialogs::{CheckResult, CreateDlg, DeleteDlg, Dialog, DialogOutcome, RenameDlg};
 use crate::gui::model::{
     ahead_phrase, group_tasks, parse_check_line, plural, pretty_path, sort_tasks, status_phrase,
@@ -29,12 +32,15 @@ use eframe::egui::{
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MENU_W: f32 = 26.0 + 8.0 + 2.0;
 const WINDOW_RADIUS: u8 = 12;
+/// Minimum time between automatic focus/show refreshes so switching windows
+/// doesn't keep the header spinner running constantly.
+const AUTO_SCAN_COOLDOWN: Duration = Duration::from_secs(120);
 
 pub fn run_gui(start_visible: bool) -> eframe::Result<()> {
     let viewport = egui::ViewportBuilder::default()
@@ -87,6 +93,7 @@ enum Intent {
     CreateStarterConfig,
     AddRepo,
     Refresh,
+    RefreshTask(TaskGroup),
     Hide,
     Quit,
     ClearSearch,
@@ -117,6 +124,16 @@ struct PreflightJob {
     lines: Vec<OutputLine>,
 }
 
+enum ScanMsg {
+    Partial(Vec<RepoSnapshot>),
+    Done(Vec<RepoSnapshot>, ScanCache),
+}
+
+struct TaskRefreshMsg {
+    task_name: String,
+    updates: Vec<(WorktreeEntry, CachedWorktree)>,
+}
+
 struct TwiglyApp {
     window_visible: bool,
     was_focused: bool,
@@ -126,9 +143,14 @@ struct TwiglyApp {
 
     snapshots: Vec<RepoSnapshot>,
     tasks: Vec<TaskGroup>,
-    scan_rx: Option<Receiver<Vec<RepoSnapshot>>>,
+    scan_cache: ScanCache,
+    scan_rx: Option<Receiver<ScanMsg>>,
     is_scanning: bool,
     has_scanned: bool,
+    last_scan_at: Option<Instant>,
+    refreshing_tasks: HashSet<String>,
+    task_refresh_tx: Sender<TaskRefreshMsg>,
+    task_refresh_rx: Receiver<TaskRefreshMsg>,
 
     search: String,
     focus_search: bool,
@@ -168,6 +190,8 @@ impl TwiglyApp {
         let config_state = load_config(&config_path);
         let config_watcher = ConfigWatcher::watch(&config_path).ok();
 
+        let (task_refresh_tx, task_refresh_rx) = mpsc::channel();
+
         let mut app = Self {
             window_visible: start_visible,
             was_focused: false,
@@ -176,9 +200,14 @@ impl TwiglyApp {
             config_watcher,
             snapshots: Vec::new(),
             tasks: Vec::new(),
+            scan_cache: ScanCache::load(),
             scan_rx: None,
             is_scanning: false,
             has_scanned: false,
+            last_scan_at: None,
+            refreshing_tasks: HashSet::new(),
+            task_refresh_tx,
+            task_refresh_rx,
             search: String::new(),
             focus_search: false,
             sort_order: SortOrder::LastCommitDesc,
@@ -196,7 +225,7 @@ impl TwiglyApp {
             snap_scene_done: false,
             frame_count: 0,
         };
-        app.trigger_scan(&ctx);
+        app.trigger_scan(&ctx, ScanMode::Incremental);
         app
     }
 
@@ -211,26 +240,64 @@ impl TwiglyApp {
         if announce {
             self.set_status(StatusTone::Info, "Config reloaded");
         }
-        self.trigger_scan(ctx);
+        self.trigger_scan(ctx, ScanMode::Incremental);
     }
 
-    fn trigger_scan(&mut self, ctx: &egui::Context) {
+    fn trigger_scan(&mut self, ctx: &egui::Context, mode: ScanMode) {
         let Some(cfg) = self.config_state.config().cloned().filter(|c| !c.repos.is_empty()) else {
             self.snapshots.clear();
             self.tasks.clear();
+            self.scan_cache = ScanCache::default();
             self.has_scanned = true;
+            self.is_scanning = false;
             return;
         };
         if self.is_scanning {
             return;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         let ctx_clone = ctx.clone();
+        let prev_cache = self.scan_cache.clone();
+        let send_partial = !self.has_scanned;
         self.is_scanning = true;
         self.scan_rx = Some(rx);
         thread::spawn(move || {
-            let snaps = scan_all_repos(&cfg);
-            let _ = tx.send(snaps);
+            let (snaps, new_cache) =
+                scan_all_repos_cached(&cfg, &prev_cache, mode, |partial| {
+                    if send_partial {
+                        let _ = tx.send(ScanMsg::Partial(partial));
+                        ctx_clone.request_repaint();
+                    }
+                });
+            new_cache.save();
+            let _ = tx.send(ScanMsg::Done(snaps, new_cache));
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn trigger_auto_scan(&mut self, ctx: &egui::Context) {
+        if let Some(last) = self.last_scan_at {
+            if last.elapsed() < AUTO_SCAN_COOLDOWN {
+                return;
+            }
+        }
+        self.trigger_scan(ctx, ScanMode::Incremental);
+    }
+
+    fn trigger_task_refresh(&mut self, ctx: &egui::Context, task: TaskGroup) {
+        let Some(cfg) = self.config_state.config().cloned() else {
+            return;
+        };
+        if !self.refreshing_tasks.insert(task.name.clone()) {
+            return;
+        }
+        let tx = self.task_refresh_tx.clone();
+        let ctx_clone = ctx.clone();
+        let task_name = task.name;
+        let members = task.members;
+        thread::spawn(move || {
+            let updates = refresh_worktrees(&members, &cfg);
+            let _ = tx.send(TaskRefreshMsg { task_name, updates });
             ctx_clone.request_repaint();
         });
     }
@@ -248,7 +315,7 @@ impl TwiglyApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             macos::activate_app();
-            self.trigger_scan(ctx);
+            self.trigger_auto_scan(ctx);
         } else {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             macos::hide_app();
@@ -287,24 +354,66 @@ impl TwiglyApp {
             self.reload_config(ctx, true);
         }
 
-        // Re-scan whenever the window regains focus so statuses stay fresh.
+        // Re-scan when the window regains focus, throttled by AUTO_SCAN_COOLDOWN
+        // and incremental so old clean worktrees aren't re-indexed.
         let focused = ctx.input(|i| i.focused);
         if focused && !self.was_focused && self.has_scanned {
-            self.trigger_scan(ctx);
+            self.trigger_auto_scan(ctx);
         }
         self.was_focused = focused;
 
+        let mut finish_scan = false;
         if let Some(rx) = &self.scan_rx {
-            if let Ok(snaps) = rx.try_recv() {
-                self.tasks = group_tasks(&snaps);
-                let live: HashSet<&PathBuf> =
-                    snaps.iter().flat_map(|s| s.worktrees.iter().map(|w| &w.path)).collect();
-                self.selected.retain(|p| live.contains(p));
-                self.snapshots = snaps;
-                self.is_scanning = false;
-                self.has_scanned = true;
-                self.scan_rx = None;
+            loop {
+                match rx.try_recv() {
+                    Ok(ScanMsg::Partial(snaps)) => {
+                        self.tasks = group_tasks(&snaps);
+                        self.snapshots = snaps;
+                        self.has_scanned = true;
+                    }
+                    Ok(ScanMsg::Done(snaps, cache)) => {
+                        self.tasks = group_tasks(&snaps);
+                        let live: HashSet<&PathBuf> = snaps
+                            .iter()
+                            .flat_map(|s| s.worktrees.iter().map(|w| &w.path))
+                            .collect();
+                        self.selected.retain(|p| live.contains(p));
+                        self.snapshots = snaps;
+                        self.scan_cache = cache;
+                        self.has_scanned = true;
+                        self.last_scan_at = Some(Instant::now());
+                        finish_scan = true;
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        finish_scan = true;
+                        break;
+                    }
+                }
             }
+        }
+        if finish_scan {
+            self.is_scanning = false;
+            self.scan_rx = None;
+        }
+
+        // Single-task refresh results → merge in-place without a full scan.
+        let mut merged_task = false;
+        while let Ok(msg) = self.task_refresh_rx.try_recv() {
+            self.refreshing_tasks.remove(&msg.task_name);
+            for (updated, cached) in msg.updates {
+                self.scan_cache.entries.insert(updated.path.clone(), cached);
+                for snap in &mut self.snapshots {
+                    if let Some(slot) = snap.worktrees.iter_mut().find(|w| w.path == updated.path) {
+                        *slot = updated.clone();
+                    }
+                }
+            }
+            merged_task = true;
+        }
+        if merged_task {
+            self.tasks = group_tasks(&self.snapshots);
         }
 
         // Preflight (read-only) job → feeds the open dialog's checks.
@@ -390,7 +499,7 @@ impl TwiglyApp {
                     None => self.log_open = true,
                 }
             }
-            self.trigger_scan(ctx);
+            self.trigger_scan(ctx, ScanMode::Incremental);
         }
     }
 
@@ -584,7 +693,8 @@ impl TwiglyApp {
                     Err(e) => self.set_status(StatusTone::Err, format!("{e}")),
                 }
             }
-            Intent::Refresh => self.trigger_scan(ctx),
+            Intent::Refresh => self.trigger_scan(ctx, ScanMode::Full),
+            Intent::RefreshTask(task) => self.trigger_task_refresh(ctx, task),
             Intent::Hide => self.set_visible(ctx, false),
             Intent::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Intent::ClearSearch => self.search.clear(),
@@ -636,12 +746,13 @@ impl TwiglyApp {
                     }
                 });
                 if self.is_scanning {
-                    let (rect, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+                    let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
                     egui::Spinner::new()
                         .size(13.0)
                         .color(TEXT_DIM)
                         .paint_at(ui, Rect::from_center_size(rect.center(), vec2(13.0, 13.0)));
-                } else if icon_button(ui, Icon::Refresh, "Refresh (⌘R)").clicked() {
+                    resp.on_hover_text("Refreshing…");
+                } else if icon_button(ui, Icon::Refresh, "Refresh all (⌘R)").clicked() {
                     out.push(Intent::Refresh);
                 }
                 ui.add_space(4.0);
@@ -804,7 +915,8 @@ impl TwiglyApp {
                     });
                 } else {
                     for task in &visible {
-                        task_card(ui, task, col, &self.selected, out);
+                        let refreshing = self.refreshing_tasks.contains(&task.name);
+                        task_card(ui, task, col, &self.selected, refreshing, out);
                         ui.add_space(10.0);
                     }
                 }
@@ -1274,6 +1386,7 @@ impl eframe::App for TwiglyApp {
 
         let ready = self.has_scanned
             && !self.is_scanning
+            && self.refreshing_tasks.is_empty()
             && self.preflight.is_none()
             && self.action.is_none()
             && !self.dialog.as_mut().is_some_and(|d| d.checks_mut().is_pending())
@@ -1293,6 +1406,7 @@ fn task_card(
     task: &TaskGroup,
     col: f32,
     selected: &HashSet<PathBuf>,
+    refreshing: bool,
     out: &mut Vec<Intent>,
 ) {
     // Ticking rows only makes sense when the task spans several repos.
@@ -1359,6 +1473,22 @@ fn task_card(
                         });
                     }
                 });
+                if refreshing {
+                    let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+                    egui::Spinner::new()
+                        .size(12.0)
+                        .color(TEXT_DIM)
+                        .paint_at(ui, Rect::from_center_size(rect.center(), vec2(12.0, 12.0)));
+                    resp.on_hover_text(format!("Refreshing {}…", task.name));
+                } else if icon_button(
+                    ui,
+                    Icon::Refresh,
+                    &format!("Refresh {}", task.name),
+                )
+                .clicked()
+                {
+                    out.push(Intent::RefreshTask(task.clone()));
+                }
                 if partial {
                     let names: Vec<&str> = ticked.iter().map(|m| m.repo_name.as_str()).collect();
                     if ui
