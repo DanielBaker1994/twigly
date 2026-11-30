@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="36" height="36">
+  <!-- Twigly macOS Menu Bar Template Icon: tiny twigs sprouting from a slender branch -->
+  <g fill="none" stroke="#000000" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Main gently curving branch -->
+    <path d="M 7 29 Q 16 20 28 8" stroke-width="2.6" />
+    <!-- Upper-left tiny twig -->
+    <path d="M 15 21 Q 12 15 11 10" stroke-width="2.1" />
+    <!-- Mid-right tiny twig -->
+    <path d="M 19 17 Q 25 16 29 14" stroke-width="2.1" />
+    <!-- Lower-right tiny twig -->
+    <path d="M 12 24 Q 17 26 22 26" stroke-width="1.9" />
+  </g>
+  <!-- Delicate leaf buds / worktree nodes at twig tips -->
+  <g fill="#000000">
+    <circle cx="28.5" cy="7.5" r="2.2" />
+    <circle cx="11" cy="9.5" r="1.9" />
+    <circle cx="29.5" cy="14" r="1.9" />
+    <circle cx="22.5" cy="26" r="1.7" />
+  </g>
+</svg>

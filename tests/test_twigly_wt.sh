@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Integration test suite for scripts/twigly-wt.sh
+set -Eeuo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+TWIGLY="${SCRIPT_DIR}/scripts/twigly-wt.sh"
+
+TMP_ROOT="$(mktemp -d)"
+trap 'rm -rf "$TMP_ROOT"' EXIT
+
+PASS=0
+FAIL=0
+
+assert_eq() {
+  local expected="$1" actual="$2" msg="$3"
+  if [[ "$expected" == "$actual" ]]; then
+    printf '  [PASS] %s\n' "$msg"
+    PASS=$((PASS + 1))
+  else
+    printf '  [FAIL] %s (expected=%q, actual=%q)\n' "$msg" "$expected" "$actual" >&2
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+assert_exists() {
+  local p="$1" msg="$2"
+  if [[ -e "$p" ]]; then
+    printf '  [PASS] %s\n' "$msg"
+    PASS=$((PASS + 1))
+  else
+    printf '  [FAIL] %s (missing: %s)\n' "$msg" "$p" >&2
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+assert_not_exists() {
+  local p="$1" msg="$2"
+  if [[ ! -e "$p" ]]; then
+    printf '  [PASS] %s\n' "$msg"
+    PASS=$((PASS + 1))
+  else
+    printf '  [FAIL] %s (still exists: %s)\n' "$msg" "$p" >&2
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+setup_repo() {
+  local name="$1"
+  local bare="${TMP_ROOT}/remotes/${name}.git"
+  local work="${TMP_ROOT}/repos/${name}"
+  mkdir -p "$bare" "$work"
+  git init --bare -b main "$bare" >/dev/null 2>&1
+  git clone "$bare" "$work" >/dev/null 2>&1
+  git -C "$work" config user.email "test@twigly.dev"
+  git -C "$work" config user.name "Twigly Test"
+  printf 'hello %s\n' "$name" > "${work}/README.md"
+  git -C "$work" add README.md
+  git -C "$work" commit -m "initial commit in ${name}" >/dev/null 2>&1
+  git -C "$work" push -u origin main >/dev/null 2>&1
+  printf 'SECRET=%s\n' "$name" > "${work}/.env"
+}
+
+printf 'Setting up 3 test repos (repo1, repo2, repo3)...\n'
+setup_repo repo1
+setup_repo repo2
+setup_repo repo3
+
+R1="${TMP_ROOT}/repos/repo1"
+R2="${TMP_ROOT}/repos/repo2"
+R3="${TMP_ROOT}/repos/repo3"
+JIRA="${TMP_ROOT}/jira"
+
+# Create a mock zoxide in a custom bin dir
+MOCK_BIN="${TMP_ROOT}/mock_bin"
+ZOXIDE_LOG="${TMP_ROOT}/zoxide.log"
+mkdir -p "$MOCK_BIN"
+cat > "${MOCK_BIN}/zoxide" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${ZOXIDE_LOG}"
+EOF
+chmod +x "${MOCK_BIN}/zoxide"
+
+# Dirty root repo1 to verify create NEVER touches root working tree
+printf 'uncommitted root edit\n' >> "${R1}/README.md"
+
+printf '\n--- Test 1: Preflight & Multi-Repo Create + .env copy + zoxide ---\n'
+PATH="${MOCK_BIN}:${PATH}" "$TWIGLY" preflight create \
+  --name WORK-1001 \
+  --dest "${JIRA}/WORK-1001" \
+  --roots "$R1" "$R2" "$R3" >/dev/null
+assert_eq "0" "$?" "preflight create succeeds across 3 repos"
+
+PATH="${MOCK_BIN}:${PATH}" "$TWIGLY" create \
+  --name WORK-1001 \
+  --dest "${JIRA}/WORK-1001" \
+  --roots "${R1},${R2},${R3}" \
+  --copy-file .env >/dev/null
+assert_exists "${JIRA}/WORK-1001/repo1/.git" "repo1 worktree created"
+assert_exists "${JIRA}/WORK-1001/repo2/.git" "repo2 worktree created"
+assert_exists "${JIRA}/WORK-1001/repo3/.git" "repo3 worktree created"
+assert_exists "${JIRA}/WORK-1001/repo1/.env" ".env copied to repo1 worktree"
+assert_eq "SECRET=repo1" "$(cat "${JIRA}/WORK-1001/repo1/.env")" ".env contents match"
+assert_eq "1" "$(grep -c "uncommitted root edit" "${R1}/README.md")" "dirty root repo1 untouched"
+assert_eq "3" "$(grep -c "^add " "$ZOXIDE_LOG")" "zoxide add called 3 times"
+
+printf '\n--- Test 2: Preflight blocks duplicate create ---\n'
+set +e
+"$TWIGLY" preflight create \
+  --name WORK-1001 \
+  --dest "${JIRA}/WORK-1001" \
+  --roots "$R1" "$R2" >/dev/null 2>&1
+rc=$?
+set -e
+assert_eq "2" "$rc" "duplicate create blocked with exit code 2"
+
+printf '\n--- Test 3: Sync Rename (branch + folder) across 3 repos ---\n'
+PATH="${MOCK_BIN}:${PATH}" "$TWIGLY" rename \
+  --old-name WORK-1001 \
+  --new-name WORK-2002 \
+  --dest-base "$JIRA" \
+  --roots "$R1" "$R2" "$R3" \
+  --mode sync >/dev/null
+assert_not_exists "${JIRA}/WORK-1001" "old ticket parent dir cleaned up"
+assert_exists "${JIRA}/WORK-2002/repo1/.git" "repo1 moved to WORK-2002"
+assert_exists "${JIRA}/WORK-2002/repo3/.git" "repo3 moved to WORK-2002"
+assert_eq "WORK-2002" "$(git -C "${JIRA}/WORK-2002/repo1" symbolic-ref --short HEAD)" "repo1 branch renamed to WORK-2002"
+assert_eq "WORK-2002" "$(git -C "${JIRA}/WORK-2002/repo2" symbolic-ref --short HEAD)" "repo2 branch renamed to WORK-2002"
+assert_eq "3" "$(grep -c "^remove " "$ZOXIDE_LOG")" "zoxide remove called on move"
+
+printf '\n--- Test 4: Delete blocks on dirty worktree, then succeeds with --stash & --delete-branch ---\n'
+printf 'wip change\n' > "${JIRA}/WORK-2002/repo2/wip.txt"
+set +e
+"$TWIGLY" delete --name WORK-2002 --roots "$R1" "$R2" "$R3" >/dev/null 2>&1
+rc=$?
+set -e
+assert_eq "2" "$rc" "delete blocked on dirty repo2 with exit code 2"
+assert_exists "${JIRA}/WORK-2002/repo1/.git" "repo1 untouched when repo2 blocked preflight"
+
+PATH="${MOCK_BIN}:${PATH}" "$TWIGLY" delete \
+  --name WORK-2002 \
+  --roots "$R1" "$R2" "$R3" \
+  --stash "saving wip before cleanup" \
+  --delete-branch >/dev/null
+assert_not_exists "${JIRA}/WORK-2002" "ticket dir removed after multi-repo delete"
+assert_eq "1" "$(git -C "$R2" stash list | grep -c 'saving wip before cleanup')" "descriptive stash saved in repo2"
+set +e
+git -C "$R1" show-ref --verify --quiet refs/heads/WORK-2002
+branch_rc=$?
+set -e
+assert_eq "1" "$branch_rc" "branch WORK-2002 deleted in repo1"
+
+printf '\n--- Test 5: Graceful skip when zoxide is NOT installed ---\n'
+# Build a PATH that has git + coreutils, but definitely no zoxide
+NO_ZOXIDE_BIN="${TMP_ROOT}/no_zoxide_bin"
+mkdir -p "$NO_ZOXIDE_BIN"
+ln -s "$(command -v git)" "${NO_ZOXIDE_BIN}/git"
+PATH="${NO_ZOXIDE_BIN}:/usr/bin:/bin" "$TWIGLY" create \
+  --name WORK-3003 \
+  --dest "${JIRA}/WORK-3003" \
+  --roots "$R1" >/dev/null
+assert_exists "${JIRA}/WORK-3003/repo1/.git" "create succeeds cleanly without zoxide on PATH"
+
+printf '\n--- Test 6: Guard against deleting main repo checkout ---\n'
+set +e
+"$TWIGLY" delete --path "$R1" --roots "$R1" >/dev/null 2>&1
+rc=$?
+set -e
+assert_eq "2" "$rc" "refuses to delete main repo checkout"
+
+printf '\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"
+[[ "$FAIL" -eq 0 ]]
