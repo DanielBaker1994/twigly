@@ -4,7 +4,7 @@ INSTALL_APP   := /Applications/$(APP_NAME).app
 CLI_LINK      := $(HOME)/.local/bin/twigly
 SIGN_IDENTITY ?= Twigly Local Dev
 
-.PHONY: all build bundle test test-bash test-rust install uninstall clean help
+.PHONY: all build bundle release test test-bash test-rust install uninstall clean help
 
 all: bundle ## Build release binary and assemble signed Twigly.app (default)
 
@@ -35,3 +35,8 @@ clean: ## Remove build artifacts and target directory
 
 help: ## Show available make targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  make %-12s %s\n", $$1, $$2}'
+
+release: bundle ## Zip Twigly.app and publish as a GitHub release: make release TAG=vX.Y.Z
+	@test -n "$(TAG)" || { echo "usage: make release TAG=vX.Y.Z"; exit 1; }
+	@ditto -c -k --keepParent "$(APP_BUNDLE)" target/bundle/Twigly.zip
+	gh release create "$(TAG)" target/bundle/Twigly.zip --title "$(TAG)" --notes "macOS build"
