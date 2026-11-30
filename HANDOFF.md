@@ -24,7 +24,7 @@
 | [scripts/bundle_macos.sh](file:///Users/danielbaker/twigly/scripts/bundle_macos.sh) | Builds release binary, generates `AppIcon.icns`, writes `Info.plist` (`LSUIElement = true`), bundles `Resources/twigly-wt.sh`, code-signs `target/bundle/Twigly.app` (local cert `"Twigly Local Dev"` or ad-hoc `-`), and with `--install` copies to `/Applications/Twigly.app` + symlinks `~/.local/bin/twigly` |
 | [tests/test_twigly_wt.sh](file:///Users/danielbaker/twigly/tests/test_twigly_wt.sh) | 22-assertion integration test suite for `twigly-wt.sh` across 3 temp repos (`repo1`, `repo2`, `repo3`) |
 | [src/main.rs](file:///Users/danielbaker/twigly/src/main.rs) | Entrypoint; starts hidden in menu bar by default (`--show` opens window immediately) |
-| [src/config.rs](file:///Users/danielbaker/twigly/src/config.rs) | External TOML resolution (`$TWIGLY_CONFIG` → `~/.config/twigly/config_path` → `~/.config/twigly/config.toml`), starter TOML with commented examples, and `notify` live file watcher |
+| [src/config.rs](file:///Users/danielbaker/twigly/src/config.rs) | TOML resolution (`$TWIGLY_CONFIG` → `~/.config/twigly/config_path` → `~/external/twigly.toml` → legacy `~/.config/twigly/config.toml`), starter template, `add_repo_to_config`, and the `notify` file watcher |
 | [src/discovery.rs](file:///Users/danielbaker/twigly/src/discovery.rs) | Parallel read-only scanner (`git worktree list --porcelain`, `git log -1 --format=%ct%x00%s`, `git status --porcelain=v1`) + sort by last commit time |
 | [src/bash_bridge.rs](file:///Users/danielbaker/twigly/src/bash_bridge.rs) | Locates `twigly-wt.sh`, translates TOML settings into `--arg=val` CLI arguments, spawns `bash`, and streams stdout/stderr lines to the GUI |
 | [src/gui/](file:///Users/danielbaker/twigly/src/gui/) | `egui` UI. See the table in §3 |
@@ -39,7 +39,7 @@
 
 - **Commits on `main` (no git remote configured, so nothing pushed):** GUI redesign (`d2b1bd8`), start-hidden/focus/Spotlight-reopen + per-repo `copy_files` (`cedb91d`), plus docs.
 - **Tests:** `cargo test` 9 passed; `./tests/test_twigly_wt.sh` 24 passed (also under macOS `/bin/bash` 3.2).
-- **Leftover from the earlier session:** `/private/tmp/FOLDER-1234/worktrees` (branch `FOLDER-1234`) still exists, and `~/.config/twigly/config.toml` still points at this repo with `worktree_base = "/tmp"`. Neither was touched.
+- **Config:** now `~/external/twigly.toml` (per-machine, outside Git). It was created from the starter template with no repos; add them via **Add repository…**. The earlier test config (which managed this repo itself, with `worktree_base = "/tmp"`) was renamed to `~/.config/twigly/config.toml.old`. `/private/tmp/FOLDER-1234/worktrees` (branch `FOLDER-1234`) still exists.
 - **Installed app:** `/Applications/Twigly.app` is still the *old* build (it was running during this session). Run `make install` to replace it.
 
 ### GUI layout (src/gui/)

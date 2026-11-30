@@ -13,14 +13,15 @@ pub const CONFIG_ENV_VAR: &str = "TWIGLY_CONFIG";
 pub const STARTER_TOML_TEMPLATE: &str = r#"# =============================================================================
 # Twigly Configuration (twigly.toml)
 # =============================================================================
-# This file can live anywhere (e.g. your dotfiles or work-machine repo).
-# Twigly watches this file for changes and reloads automatically — no restart
-# required!
+# Per-machine config: keep it in ~/external/ (like ~/external/.bashrc) so the
+# same Twigly build works on every computer — nothing machine-specific is
+# committed anywhere. Twigly reloads automatically when you save this file.
 #
 # Resolution order:
 #   1. $TWIGLY_CONFIG environment variable
-#   2. ~/.config/twigly/config_path (pointer file storing an absolute path)
-#   3. ~/.config/twigly/config.toml (default fallback)
+#   2. ~/.config/twigly/config_path (set via "Use a different config file…")
+#   3. ~/external/twigly.toml (default)
+#   4. ~/.config/twigly/config.toml (legacy)
 # =============================================================================
 
 # Base directory where new multi-repo worktree ticket folders are created.
@@ -50,8 +51,8 @@ enabled = true
 # =============================================================================
 # Repositories (add at least one [[repos]] entry below)
 # =============================================================================
-# Uncomment and edit the examples below to point to your local Git repositories.
-# Adding more [[repos]] blocks here immediately reflects in the Twigly GUI.
+# Use "Add repository…" in Twigly to append entries here, or uncomment and edit
+# the examples below. Changes show up in Twigly as soon as you save.
 
 # [[repos]]
 # name = "repo1"
@@ -169,15 +170,25 @@ pub fn pointer_file_path() -> PathBuf {
     expand_path("~/.config/twigly/config_path")
 }
 
+/// Default config location: `~/external/twigly.toml`, next to the other
+/// per-machine files (e.g. `~/external/.bashrc`) so the same Twigly build works
+/// on every computer without committing machine paths anywhere.
 pub fn default_config_path() -> PathBuf {
+    expand_path("~/external/twigly.toml")
+}
+
+/// Where older builds kept the config; still read if `~/external/twigly.toml`
+/// doesn't exist yet.
+pub fn legacy_config_path() -> PathBuf {
     expand_path("~/.config/twigly/config.toml")
 }
 
 /// Resolves which TOML config path Twigly should load.
 /// Priority:
 ///   1. $TWIGLY_CONFIG
-///   2. ~/.config/twigly/config_path (external pointer)
-///   3. ~/.config/twigly/config.toml
+///   2. ~/.config/twigly/config_path (pointer set via "Use a different config file…")
+///   3. ~/external/twigly.toml
+///   4. ~/.config/twigly/config.toml (legacy, only if 3 doesn't exist)
 pub fn resolve_config_path() -> PathBuf {
     if let Ok(env_path) = std::env::var(CONFIG_ENV_VAR) {
         let trimmed = env_path.trim();
@@ -194,7 +205,12 @@ pub fn resolve_config_path() -> PathBuf {
         }
     }
 
-    default_config_path()
+    let default = default_config_path();
+    let legacy = legacy_config_path();
+    if !default.exists() && legacy.exists() {
+        return legacy;
+    }
+    default
 }
 
 /// Saves an external TOML path into ~/.config/twigly/config_path so Twigly
@@ -219,6 +235,77 @@ pub fn write_starter_config(target: &Path) -> Result<()> {
     fs::write(target, STARTER_TOML_TEMPLATE)
         .with_context(|| format!("Failed to write starter config to {}", target.display()))?;
     Ok(())
+}
+
+/// Appends a `[[repos]]` entry for the Git repository containing `dir` to the
+/// config at `config_path` (comments and formatting are left untouched).
+/// Returns the repo name used.
+pub fn add_repo_to_config(config_path: &Path, dir: &Path) -> Result<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .context("Failed to run git")?;
+    if !out.status.success() {
+        anyhow::bail!("{} is not inside a Git repository", dir.display());
+    }
+    let root = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let canon_root = root.canonicalize().unwrap_or_else(|_| root.clone());
+
+    let raw = fs::read_to_string(config_path).unwrap_or_default();
+    let existing: Vec<RepoConfig> = toml::from_str::<TwiglyConfig>(&raw)
+        .map(|c| c.repos)
+        .unwrap_or_default();
+    if existing.iter().any(|r| {
+        let p = r.expanded_path();
+        p.canonicalize().unwrap_or(p) == canon_root
+    }) {
+        anyhow::bail!("{} is already in your config", root.display());
+    }
+
+    let base = root
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "repo".to_string());
+    let mut name = base.clone();
+    let mut n = 2;
+    while existing.iter().any(|r| r.name == name) {
+        name = format!("{base}-{n}");
+        n += 1;
+    }
+
+    let mut path_str = root.to_string_lossy().to_string();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = home.to_string_lossy().to_string();
+        if !home.is_empty() && path_str.starts_with(&format!("{home}/")) {
+            path_str = format!("~{}", &path_str[home.len()..]);
+        }
+    }
+
+    let mut block = String::new();
+    if !raw.is_empty() && !raw.ends_with('\n') {
+        block.push('\n');
+    }
+    block.push_str(&format!(
+        "\n[[repos]]\nname = {}\npath = {}\n# copy_files = [\".env\"]\n",
+        toml_string(&name),
+        toml_string(&path_str)
+    ));
+    if let Some(parent) = config_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(config_path)
+        .with_context(|| format!("Failed to open {}", config_path.display()))?;
+    std::io::Write::write_all(&mut f, block.as_bytes())?;
+    Ok(name)
+}
+
+fn toml_string(s: &str) -> String {
+    toml::Value::String(s.to_string()).to_string()
 }
 
 #[derive(Debug, Clone)]
@@ -386,6 +473,36 @@ default_branch = "develop"
             }
             other => panic!("expected Loaded, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn add_repo_appends_entry_and_rejects_duplicates() {
+        let dir = tempdir().unwrap();
+        let repo = dir.path().join("my-repo");
+        fs::create_dir_all(&repo).unwrap();
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&repo)
+            .output()
+            .unwrap();
+        let cfg_path = dir.path().join("external").join("twigly.toml");
+        write_starter_config(&cfg_path).unwrap();
+
+        let name = add_repo_to_config(&cfg_path, &repo).unwrap();
+        assert_eq!(name, "my-repo");
+        match load_config(&cfg_path) {
+            ConfigState::Loaded { config, .. } => {
+                assert_eq!(config.repos.len(), 1);
+                assert_eq!(config.repos[0].name, "my-repo");
+                assert_eq!(
+                    config.repos[0].expanded_path().canonicalize().unwrap(),
+                    repo.canonicalize().unwrap()
+                );
+            }
+            other => panic!("expected Loaded, got {other:?}"),
+        }
+        assert!(add_repo_to_config(&cfg_path, &repo).is_err());
+        assert!(add_repo_to_config(&cfg_path, dir.path()).is_err());
     }
 
     #[test]

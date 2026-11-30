@@ -26,7 +26,7 @@ Twigly starts hidden in the menu bar. Click the twig icon (or open Twigly from S
 
 - **Tasks, not repos.** Each card is one *task*: a branch name such as `PAY-1234` checked out as a worktree in each repo, side by side under `<worktree_base>/PAY-1234/`. Each repo gets one row in the card, saying what's in it: `2 commits ahead`, `1 modified · 3 new files`, or `no changes yet`. A repo that's in your config but not in the task shows **Add to <repo>**.
 - **New task (⌘N).** Type a name and pick repos. Twigly re-runs `twigly-wt.sh preflight` as you type and lists what will happen per repo. **Create** is only enabled once the checks pass.
-- **Rename / Delete.** Use the `⋯` menu on a card to act on the whole task, or the `⋯` on a row to act on one repo only. The delete dialog asks whether to stash or discard uncommitted changes, and whether to delete the branch too. Both dialogs show live checks before you confirm.
+- **Rename / Delete.** Each card has a **Rename** button (or double-click the task name), which renames the branch and folder in every repo. **Delete** is in the card's `⋯` menu; a row's `⋯` menu deletes from one repo only. The delete dialog asks whether to stash or discard uncommitted changes, and whether to delete the branch too. Both dialogs show live checks before you confirm.
 - **Status bar and log.** The bottom bar shows the result of the last action. **Show log** (⌘L) lists the exact `git` commands that ran and their output.
 - **Repositories.** The collapsible section at the bottom shows each repo's main checkout: its branch and whether it has changes.
 - Shortcuts: ⌘N new task · ⌘F search · ⌘R refresh · ⌘L log · Esc close dialog / clear search / hide · ⌘W hide · ⌘Q quit.
@@ -107,11 +107,25 @@ twigly delete \
 
 ---
 
-## External TOML Config (GUI)
+## Config (`~/external/twigly.toml`)
 
-Twigly resolves its TOML config in order:
+Twigly's config is per machine and lives **outside this repo**, in `~/external/twigly.toml`, next to `~/external/.bashrc`. The same build works on every computer, and you never commit machine paths. On a new machine, open Twigly and click **Add repository…** for each repo (or copy your `twigly.toml` over). The app appends a `[[repos]]` entry for each one.
+
+Resolution order:
 1. `TWIGLY_CONFIG` environment variable
-2. `~/.config/twigly/config_path` (pointer file storing an external path, set via **⋯ → Use a different config file…** in the GUI)
-3. `~/.config/twigly/config.toml`
+2. `~/.config/twigly/config_path`: a pointer file, set via **⋯ → Use a different config file…**
+3. `~/external/twigly.toml` (default; created here if missing)
+4. `~/.config/twigly/config.toml`: legacy location, read only if 3 doesn't exist
 
-If no TOML exists on first launch, Twigly shows a setup screen and can generate a starter `twigly.toml` filled with commented-out examples. External edits reload live in the GUI without restarting.
+Edits reload live in the app, no restart needed. Example:
+
+```toml
+worktree_base = "~/jira"        # tasks go to ~/jira/<TASK>/<repo>
+
+[[repos]]
+name = "api"
+path = "~/code/api"
+copy_files = [".env"]           # copied into this repo's new worktrees only
+# default_branch = "main"
+# remote = "origin"
+```

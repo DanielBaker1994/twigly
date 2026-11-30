@@ -7,8 +7,8 @@ pub mod tray;
 
 use crate::bash_bridge::{spawn_script, BridgeEvent, LogStream, OutputLine};
 use crate::config::{
-    load_config, resolve_config_path, save_config_pointer, write_starter_config, ConfigState,
-    ConfigWatcher,
+    add_repo_to_config, load_config, resolve_config_path, save_config_pointer,
+    write_starter_config, ConfigState, ConfigWatcher,
 };
 use crate::discovery::{relative_time, scan_all_repos, RepoSnapshot, SortOrder, WorktreeEntry};
 use crate::gui::dialogs::{CheckResult, CreateDlg, DeleteDlg, Dialog, DialogOutcome, RenameDlg};
@@ -75,6 +75,7 @@ enum Intent {
     ReloadConfig,
     LinkConfig,
     CreateStarterConfig,
+    AddRepo,
     Refresh,
     Hide,
     Quit,
@@ -525,6 +526,31 @@ impl TwiglyApp {
                     Err(e) => self.set_status(StatusTone::Err, format!("{e}")),
                 }
             }
+            Intent::AddRepo => {
+                let Some(folder) = rfd::FileDialog::new()
+                    .set_title("Choose a Git repository to add to Twigly")
+                    .pick_folder()
+                else {
+                    return;
+                };
+                let path = self.config_state.path().to_path_buf();
+                if !path.exists() {
+                    if let Err(e) = write_starter_config(&path) {
+                        self.set_status(StatusTone::Err, format!("{e}"));
+                        return;
+                    }
+                }
+                match add_repo_to_config(&path, &folder) {
+                    Ok(name) => {
+                        self.reload_config(ctx, false);
+                        self.set_status(
+                            StatusTone::Ok,
+                            format!("Added {name} to {}", pretty_path(&path)),
+                        );
+                    }
+                    Err(e) => self.set_status(StatusTone::Err, format!("{e}")),
+                }
+            }
             Intent::Refresh => self.trigger_scan(ctx),
             Intent::Hide => self.set_visible(ctx, false),
             Intent::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -552,6 +578,10 @@ impl TwiglyApp {
                     out.push(Intent::Hide);
                 }
                 more_menu(ui, "app_menu", "More", |ui| {
+                    if menu_item(ui, "Add repository…", TEXT) {
+                        out.push(Intent::AddRepo);
+                    }
+                    menu_separator(ui);
                     if menu_item(ui, "Open config file", TEXT) {
                         out.push(Intent::OpenConfig);
                     }
@@ -830,6 +860,10 @@ impl TwiglyApp {
                         ui.add(egui::Label::new(faint(pretty_path(&path))).truncate());
                     });
                     more_menu(ui, ("repo_menu", &snap.repo_name), "Actions", |ui| {
+                        if menu_item(ui, "Remove from Twigly… (edit config)", TEXT_DIM) {
+                            out.push(Intent::OpenConfig);
+                        }
+                        menu_separator(ui);
                         if menu_item(ui, "Show in Finder", TEXT) {
                             out.push(Intent::Reveal(path.clone()));
                         }
@@ -842,6 +876,10 @@ impl TwiglyApp {
                     });
                 });
             }
+            ui.add_space(4.0);
+            if ui.add(Btn::new("Add repository…", Tone::Ghost).icon(Icon::Plus)).clicked() {
+                out.push(Intent::AddRepo);
+            }
         });
     }
 
@@ -851,7 +889,7 @@ impl TwiglyApp {
             ConfigState::Missing { path } => (
                 "Set up Twigly",
                 format!(
-                    "Twigly needs a config file listing the repositories you work in. None was found at {}.",
+                    "Twigly keeps its per-machine settings in {} — next to your other ~/external files, so nothing machine-specific lives in Git. It doesn't exist yet.",
                     pretty_path(path)
                 ),
                 ACCENT,
@@ -859,10 +897,10 @@ impl TwiglyApp {
             ConfigState::EmptyRepos { path, .. } => (
                 "Add your repositories",
                 format!(
-                    "Your config at {} has no [[repos]] entries yet. Add one per repository and save — Twigly reloads automatically.",
+                    "Pick the Git repositories you work in. Each one is added to {} — you can also edit that file by hand; Twigly reloads when you save.",
                     pretty_path(path)
                 ),
-                WARN,
+                ACCENT,
             ),
             ConfigState::Invalid { path, error } => (
                 "Your config file has an error",
@@ -879,11 +917,22 @@ impl TwiglyApp {
             ui.add_space(14.0);
             ui.horizontal(|ui| match &self.config_state {
                 ConfigState::Missing { .. } => {
-                    if ui.add(Btn::new("Create config file", Tone::Primary)).clicked() {
+                    if ui.add(Btn::new("Add repository…", Tone::Primary).icon(Icon::Plus)).clicked() {
+                        out.push(Intent::AddRepo);
+                    }
+                    if ui.add(Btn::new("Create empty config", Tone::Secondary)).clicked() {
                         out.push(Intent::CreateStarterConfig);
                     }
-                    if ui.add(Btn::new("Use an existing file…", Tone::Secondary)).clicked() {
+                    if ui.add(Btn::new("Use an existing file…", Tone::Ghost)).clicked() {
                         out.push(Intent::LinkConfig);
+                    }
+                }
+                ConfigState::EmptyRepos { .. } => {
+                    if ui.add(Btn::new("Add repository…", Tone::Primary).icon(Icon::Plus)).clicked() {
+                        out.push(Intent::AddRepo);
+                    }
+                    if ui.add(Btn::new("Open config file", Tone::Secondary)).clicked() {
+                        out.push(Intent::OpenConfig);
                     }
                 }
                 _ => {
@@ -1195,7 +1244,16 @@ fn task_card(ui: &mut Ui, task: &TaskGroup, col: f32, out: &mut Vec<Intent>) {
 
         // Title row
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&task.name).size(SIZE_TASK).color(TEXT).strong());
+            let title = ui
+                .add(
+                    egui::Label::new(RichText::new(&task.name).size(SIZE_TASK).color(TEXT).strong())
+                        .sense(Sense::click())
+                        .selectable(false),
+                )
+                .on_hover_text("Double-click to rename");
+            if title.double_clicked() {
+                out.push(Intent::Rename(task.clone()));
+            }
             ui.add_space(2.0);
             let changed = task.changed_files();
             let ahead = task.commits_ahead();
@@ -1229,6 +1287,16 @@ fn task_card(ui: &mut Ui, task: &TaskGroup, col: f32, out: &mut Vec<Intent>) {
                         });
                     }
                 });
+                if ui
+                    .add(Btn::new("Rename", Tone::Ghost))
+                    .on_hover_text(format!(
+                        "Rename {} (branch and folder) in every repo",
+                        task.name
+                    ))
+                    .clicked()
+                {
+                    out.push(Intent::Rename(task.clone()));
+                }
                 if let Some(folder) = &task.folder {
                     if ui
                         .add(Btn::new("Open", Tone::Ghost).icon(Icon::Folder))
@@ -1346,6 +1414,9 @@ fn member_row(ui: &mut Ui, task: &TaskGroup, m: &WorktreeEntry, col: f32, out: &
                 out.push(Intent::Copy(path.to_string_lossy().to_string()));
             }
             menu_separator(ui);
+            if menu_item(ui, &format!("Rename {}…", task.name), TEXT) {
+                out.push(Intent::Rename(task.clone()));
+            }
             let label = if task.members.len() > 1 {
                 format!("Delete from {} only…", m.repo_name)
             } else {
