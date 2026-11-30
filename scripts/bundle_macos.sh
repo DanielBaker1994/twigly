@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# bundle_macos.sh — Builds, bundles, and code-signs Twigly.app for macOS.
+# bundle_macos.sh — build, assemble and sign a FRESH target/bundle/Twigly.app.
 #
-# Usage:
-#   ./scripts/bundle_macos.sh [--install] [--identity "Twigly Local Dev"]
+# Never touches /Applications or running processes: `make install` owns that.
 #
-# Options:
-#   --install            Copy Twigly.app to /Applications and symlink ~/.local/bin/twigly
-#   --identity <name>    Code signing identity in macOS Keychain (default: "Twigly Local Dev")
-#                        Falls back to ad-hoc signing ("-") if the cert is not yet created.
-
+# Signing: a stable identity keeps macOS permissions across rebuilds — TWIGLY_SIGN_IDENTITY,
+# else a "Developer ID Application" cert, else the first valid codesigning cert in the
+# keychain (the shared "kitchen-sink codesign" cert bansho and murmur use), else ad-hoc
+# (permissions reset on every build). Same rule as murmur's and bansho's builds.
 set -Eeuo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -18,54 +16,46 @@ BUNDLE_DIR="${ROOT_DIR}/target/bundle/${APP_NAME}.app"
 CONTENTS_DIR="${BUNDLE_DIR}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
-INSTALL=0
-SIGN_IDENTITY="${TWIGLY_SIGN_IDENTITY:-Twigly Local Dev}"
+sign_id() {
+  [[ -n "${TWIGLY_SIGN_IDENTITY:-}" ]] && { echo "$TWIGLY_SIGN_IDENTITY"; return; }
+  local ids id
+  ids="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  id="$(printf '%s\n' "$ids" | grep "Developer ID Application" | head -1 | sed -E 's/.*"(.*)".*/\1/' || true)"
+  [[ -n "$id" ]] || id="$(printf '%s\n' "$ids" | grep '"' | head -1 | sed -E 's/.*"(.*)".*/\1/' || true)"
+  echo "${id:--}"
+}
+SIGN="$(sign_id)"
 
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --install) INSTALL=1; shift ;;
-    --identity) SIGN_IDENTITY="$2"; shift 2 ;;
-    -h|--help)
-      sed -n '2,10p' "$0"
-      exit 0
-      ;;
-    *)
-      printf '[err] Unknown option: %s\n' "$1" >&2
-      exit 1
-      ;;
-  esac
-done
-
-printf '[1/5] Building release binary...\n'
+printf '[1/4] cargo build --release\n'
 (cd "$ROOT_DIR" && cargo build --release)
 
-printf '[2/5] Assembling %s...\n' "$BUNDLE_DIR"
-rm -rf "$BUNDLE_DIR"
+printf '[2/4] assembling %s\n' "$BUNDLE_DIR"
+rm -rf "$BUNDLE_DIR"          # never patch an old bundle: no stale signatures
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
-
 cp "${ROOT_DIR}/target/release/twigly" "${MACOS_DIR}/twigly"
 cp "${ROOT_DIR}/scripts/twigly-wt.sh" "${RESOURCES_DIR}/twigly-wt.sh"
 cp -R "${ROOT_DIR}/assets/photos" "${RESOURCES_DIR}/photos"   # daily panel background
 chmod +x "${MACOS_DIR}/twigly" "${RESOURCES_DIR}/twigly-wt.sh"
+printf 'APPL????' > "${CONTENTS_DIR}/PkgInfo"
 
-printf '[3/5] Generating AppIcon.icns...\n'
-ICONSET_DIR="$(mktemp -d)/AppIcon.iconset"
-mkdir -p "$ICONSET_DIR"
+# icon: cached in target/, re-rendered only when app_icon.png changes
+ICNS="${ROOT_DIR}/target/AppIcon.icns"
 SRC_PNG="${ROOT_DIR}/assets/app_icon.png"
-if [[ -f "$SRC_PNG" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
-  sips -z 16 16     "$SRC_PNG" --out "${ICONSET_DIR}/icon_16x16.png"      >/dev/null
-  sips -z 32 32     "$SRC_PNG" --out "${ICONSET_DIR}/icon_16x16@2x.png"   >/dev/null
-  sips -z 32 32     "$SRC_PNG" --out "${ICONSET_DIR}/icon_32x32.png"      >/dev/null
-  sips -z 64 64     "$SRC_PNG" --out "${ICONSET_DIR}/icon_32x32@2x.png"   >/dev/null
-  sips -z 128 128   "$SRC_PNG" --out "${ICONSET_DIR}/icon_128x128.png"    >/dev/null
-  sips -z 256 256   "$SRC_PNG" --out "${ICONSET_DIR}/icon_128x128@2x.png" >/dev/null
-  sips -z 256 256   "$SRC_PNG" --out "${ICONSET_DIR}/icon_256x256.png"    >/dev/null
-  iconutil -c icns "$ICONSET_DIR" -o "${RESOURCES_DIR}/AppIcon.icns"
+if [[ -f "$SRC_PNG" ]] && { [[ ! -f "$ICNS" ]] || [[ "$SRC_PNG" -nt "$ICNS" ]]; }; then
+  ICONSET_DIR="$(mktemp -d)/AppIcon.iconset"
+  mkdir -p "$ICONSET_DIR"
+  for n in 16 32 128 256 512; do
+    sips -z "$n" "$n" "$SRC_PNG" --out "${ICONSET_DIR}/icon_${n}x${n}.png" >/dev/null
+    sips -z $((n * 2)) $((n * 2)) "$SRC_PNG" --out "${ICONSET_DIR}/icon_${n}x${n}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$ICONSET_DIR" -o "$ICNS"
+  rm -rf "$(dirname "$ICONSET_DIR")"
 fi
-rm -rf "$(dirname "$ICONSET_DIR")"
+[[ -f "$ICNS" ]] && cp "$ICNS" "${RESOURCES_DIR}/AppIcon.icns"
 
-printf '[4/5] Writing Info.plist (LSUIElement = true for menu bar app)...\n'
+printf '[3/4] Info.plist (LSUIElement = true for menu bar app)\n'
 cat > "${CONTENTS_DIR}/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -99,25 +89,14 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
 </plist>
 EOF
 
-printf '[5/5] Code-signing %s...\n' "$BUNDLE_DIR"
-if security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"${SIGN_IDENTITY}\""; then
-  codesign --force --deep --sign "$SIGN_IDENTITY" "$BUNDLE_DIR"
-  printf '[ok] Signed with Keychain certificate: %s\n' "$SIGN_IDENTITY"
-else
-  printf '[warn] Keychain cert "%s" not found; falling back to ad-hoc signing (-).\n' "$SIGN_IDENTITY"
-  printf '       To persist macOS permissions across rebuilds, create a self-signed Code Signing\n'
-  printf '       certificate named "%s" in Keychain Access -> Certificate Assistant -> Create a Certificate.\n' "$SIGN_IDENTITY"
-  codesign --force --deep --sign - "$BUNDLE_DIR"
-fi
-
-if [[ "$INSTALL" -eq 1 ]]; then
-  printf 'Installing to /Applications/%s.app and ~/.local/bin/twigly...\n' "$APP_NAME"
-  rm -rf "/Applications/${APP_NAME}.app"
-  cp -R "$BUNDLE_DIR" "/Applications/${APP_NAME}.app"
-  mkdir -p "${HOME}/.local/bin"
-  ln -sf "/Applications/${APP_NAME}.app/Contents/Resources/twigly-wt.sh" "${HOME}/.local/bin/twigly"
-  printf '[ok] Installed! Launch from Spotlight ("Twigly") or run `twigly --help`.\n'
-else
-  printf '[ok] Bundle ready at: %s\n' "$BUNDLE_DIR"
-  printf '     Run `open "%s"` to launch into your macOS menu bar, or re-run with `--install`.\n' "$BUNDLE_DIR"
-fi
+printf '[4/4] signing [%s]\n' "$SIGN"
+# Detritus that makes codesign refuse ("resource fork, Finder information, or similar
+# detritus not allowed"): extended attributes, Finder files, half-written *.cstemp.
+find "$BUNDLE_DIR" \( -name '.DS_Store' -o -name '*.cstemp' \) -delete
+xattr -cr "$BUNDLE_DIR"
+codesign --force --sign "$SIGN" --identifier "$BUNDLE_ID" --timestamp=none "$BUNDLE_DIR" \
+  2> >(grep -v 'replacing existing signature' >&2)
+codesign --verify --strict "$BUNDLE_DIR"
+printf '[ok] built %s\n' "$BUNDLE_DIR"
+[[ "$SIGN" == - ]] && printf '[warn] ad-hoc signature: macOS will re-ask for permissions after every build\n' >&2
+exit 0

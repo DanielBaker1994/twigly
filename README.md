@@ -4,19 +4,24 @@ Lightweight macOS menu bar GUI (Rust) + standalone defensive Bash CLI (`scripts/
 
 ## Build & Install (`make`)
 
+After a pull, `make install` is all you need.
+
 ```bash
-make            # Build release binary + assemble & sign target/bundle/Twigly.app
-make install    # Install /Applications/Twigly.app and symlink ~/.local/bin/twigly
-make test       # Run Bash CLI integration tests + Rust unit tests
-make clean      # Clean build artifacts (target/)
-make uninstall  # Remove /Applications/Twigly.app and ~/.local/bin/twigly
-make help       # List all make targets
+make            # build + sign target/bundle/Twigly.app (touches nothing installed)
+make install    # password once → build → stop Twigly → replace /Applications/Twigly.app
+                # → link ~/.local/bin/twigly → launch
+make uninstall  # stop, remove the app, the CLI link and its privacy grants
+make clean      # wipe target/ (cargo + bundle) and workspace junk
+make test       # Bash CLI integration tests + Rust unit tests
+make help       # list all make targets
 ```
 
-To sign with a specific Keychain certificate (default: `Twigly Local Dev`):
-```bash
-make install SIGN_IDENTITY="Your Cert Name"
-```
+`scripts/bundle_macos.sh` builds a fresh bundle every time, strips xattrs and signs it with a
+stable identity: a Developer ID cert, else the first valid codesigning cert in the keychain
+(the same "kitchen-sink codesign" cert bansho and murmur use), else ad-hoc. A stable
+signature keeps macOS permissions across rebuilds. Override with
+`TWIGLY_SIGN_IDENTITY="Your Cert" make install`. `scripts/install.sh` does the
+stop / swap / link / launch.
 
 ---
 

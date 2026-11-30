@@ -1,42 +1,49 @@
-APP_NAME      := Twigly
-APP_BUNDLE    := target/bundle/$(APP_NAME).app
-INSTALL_APP   := /Applications/$(APP_NAME).app
-CLI_LINK      := $(HOME)/.local/bin/twigly
-SIGN_IDENTITY ?= Twigly Local Dev
+# Twigly — after a pull, `make install` is all you need.
+#
+#   make             build + sign target/bundle/Twigly.app (touches nothing installed)
+#   make install     password once → build → stop Twigly → replace /Applications/Twigly.app
+#                    → link ~/.local/bin/twigly → launch
+#   make uninstall   stop, remove the app, the CLI link and its privacy grants
+#   make clean       wipe target/ (cargo + bundle) and workspace junk
+#   make test        Bash CLI integration tests + Rust unit tests
+#   make release TAG=vX.Y.Z   zip the app and publish a GitHub release
 
-.PHONY: all build bundle release test test-bash test-rust install uninstall clean help
+APP_NAME    := Twigly
+APP_BUNDLE  := target/bundle/$(APP_NAME).app
 
-all: bundle ## Build release binary and assemble signed Twigly.app (default)
+.PHONY: all build bundle install uninstall clean test test-bash test-rust release help
 
-build: ## Build Rust release binary only
+all: bundle
+
+build:
 	cargo build --release
 
-bundle: ## Build release binary, assemble Twigly.app, and code-sign
-	./scripts/bundle_macos.sh --identity "$(SIGN_IDENTITY)"
+bundle:
+	./scripts/bundle_macos.sh
 
-test: test-bash test-rust ## Run both Bash CLI and Rust test suites
+install:
+	@scripts/install.sh install
 
-test-bash: ## Run standalone Bash CLI integration tests
+uninstall:
+	@scripts/install.sh uninstall
+
+clean:
+	@cargo clean
+	@find . -path ./.git -prune -o -name .DS_Store -delete
+	@echo "[ok] target/ and workspace junk removed (installed app untouched)"
+
+test: test-bash test-rust
+
+test-bash:
 	./tests/test_twigly_wt.sh
 
-test-rust: ## Run Rust unit tests
+test-rust:
 	cargo test
 
-install: ## Build, sign, install /Applications/Twigly.app, and symlink ~/.local/bin/twigly
-	./scripts/bundle_macos.sh --install --identity "$(SIGN_IDENTITY)"
-
-uninstall: ## Remove /Applications/Twigly.app and ~/.local/bin/twigly
-	rm -rf "$(INSTALL_APP)" "$(CLI_LINK)"
-	@printf '[ok] Removed %s and %s\n' "$(INSTALL_APP)" "$(CLI_LINK)"
-
-clean: ## Remove build artifacts and target directory
-	cargo clean
-	rm -rf target/bundle
-
-help: ## Show available make targets
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  make %-12s %s\n", $$1, $$2}'
-
-release: bundle ## Zip Twigly.app and publish as a GitHub release: make release TAG=vX.Y.Z
+release: bundle
 	@test -n "$(TAG)" || { echo "usage: make release TAG=vX.Y.Z"; exit 1; }
 	@ditto -c -k --norsrc --keepParent "$(APP_BUNDLE)" target/bundle/Twigly.zip
 	gh release create "$(TAG)" target/bundle/Twigly.zip --title "$(TAG)" --notes "macOS build"
+
+help:
+	@sed -n '1,9p' Makefile | sed 's/^# \{0,1\}//'
