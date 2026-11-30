@@ -38,5 +38,5 @@ help: ## Show available make targets
 
 release: bundle ## Zip Twigly.app and publish as a GitHub release: make release TAG=vX.Y.Z
 	@test -n "$(TAG)" || { echo "usage: make release TAG=vX.Y.Z"; exit 1; }
-	@ditto -c -k --keepParent "$(APP_BUNDLE)" target/bundle/Twigly.zip
+	@ditto -c -k --norsrc --keepParent "$(APP_BUNDLE)" target/bundle/Twigly.zip
 	gh release create "$(TAG)" target/bundle/Twigly.zip --title "$(TAG)" --notes "macOS build"

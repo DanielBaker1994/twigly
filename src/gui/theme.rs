@@ -37,6 +37,11 @@ pub const SIZE_MONO: f32 = 11.5;
 pub fn install(ctx: &egui::Context) {
     install_fonts(ctx);
 
+    // Pin the theme: egui otherwise follows the OS appearance, and on a Mac in light
+    // mode it would apply its own light style (white popups, dark-grey text) to
+    // anything not explicitly themed here, such as the "..." menu.
+    ctx.set_theme(egui::ThemePreference::Dark);
+
     let mut style = (*ctx.style()).clone();
     let mut v = egui::Visuals::dark();
     v.panel_fill = Color32::TRANSPARENT;
