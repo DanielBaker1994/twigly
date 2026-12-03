@@ -8,7 +8,7 @@ After a pull, `make install` is all you need.
 
 ```bash
 make            # build + sign target/bundle/Twigly.app (touches nothing installed)
-make install    # build + zip, then install it with apps-update (~/.dotfiles), like every Mac
+make install    # build + zip, then install it with ~/.dotfiles/setup.sh apps, like every Mac
 make clean      # wipe target/ (cargo + bundle) and workspace junk
 make test       # Bash CLI integration tests + Rust unit tests
 make help       # list all make targets
@@ -18,7 +18,7 @@ make help       # list all make targets
 stable identity: a Developer ID cert, else the first valid codesigning cert in the keychain
 (the same "kitchen-sink codesign" cert bansho and murmur use), else ad-hoc. A stable
 signature keeps macOS permissions across rebuilds. Override with
-`TWIGLY_SIGN_IDENTITY="Your Cert" make install`. `apps-update` does the stop / swap /
+`TWIGLY_SIGN_IDENTITY="Your Cert" make install`. `setup.sh apps` does the stop / swap /
 `~/.local/bin/twigly` link / launch.
 
 ---

@@ -6,8 +6,8 @@ After every change that lands on `main`: commit, then **`make release`**. It pus
 signs the app on this Mac with the stable `kitchen-sink codesign` cert, and REPLACES the one
 GitHub release (new tag `r<commits>-<sha>` published first, then every older release deleted),
 so `releases/latest/download/<zip>` is always the newest build. Other Macs never clone or
-build: `apps-update` (`~/.dotfiles/apps/apps-update.sh`) installs from that release. `make
-install` here builds the same zip and hands it to `apps-update` — ONE install path for every
+build: `~/.dotfiles/setup.sh apps` installs from that release. `make
+install` here builds the same zip and hands it to `setup.sh apps` — ONE install path for every
 Mac; never add another install script. No versioned (`vX.Y.Z`) releases. Same rule in bansho,
 twigly and murmur-youtube.
 
@@ -29,7 +29,7 @@ twigly and murmur-youtube.
 
 | Path | Purpose |
 | :--- | :--- |
-| [Makefile](file:///Users/danielbaker/twigly/Makefile) | `make`, `make install` (build + zip → `apps-update`), `make clean`, `make test`, `make help` |
+| [Makefile](file:///Users/danielbaker/twigly/Makefile) | `make`, `make install` (build + zip → `setup.sh apps`), `make clean`, `make test`, `make help` |
 | [Cargo.toml](file:///Users/danielbaker/twigly/Cargo.toml) | Rust dependencies (`eframe`/`egui` 0.31, `tray-icon` 0.20, `notify` 8, `rfd` 0.15, `objc2` 0.6 / `objc2-app-kit` 0.3, `serde`/`toml`, `chrono`, `image`) |
 | [scripts/twigly-wt.sh](file:///Users/danielbaker/twigly/scripts/twigly-wt.sh) | Standalone Bash 3.2+ / 5+ CLI (`preflight`, `create`, `rename`, `move`, `delete`); supports `--arg=val` and `--arg val`; `zoxide` enabled by default and skipped gracefully if not installed |
 | [scripts/bundle_macos.sh](file:///Users/danielbaker/twigly/scripts/bundle_macos.sh) | Builds release binary, assembles a fresh `target/bundle/Twigly.app` (icon, `Info.plist` with `LSUIElement = true`, `Resources/twigly-wt.sh`, photos), `xattr -cr`, signs with the stable identity (Developer ID › first keychain cert, i.e. the shared `kitchen-sink codesign` › ad-hoc) and verifies. Never touches /Applications |
