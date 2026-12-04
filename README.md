@@ -84,32 +84,43 @@ Completely independent of the GUI and TOML config—just pass explicit arguments
 twigly create \
   --name=WORKNAME-1234 \
   --dest=~/jira/WORKNAME-1234 \
-  --roots=~/code/repo1,~/code/repo2,~/code/repo3 \
+  --roots=~/src/repo1,~/src/repo2,~/src/repo3 \
   --copy-file=.env
 
 # 2. Check preflight blockers before mutating anything
 twigly preflight create \
   --name=WORKNAME-1234 \
   --dest=~/jira/WORKNAME-1234 \
-  --roots=~/code/repo1,~/code/repo2,~/code/repo3
+  --roots=~/src/repo1,~/src/repo2,~/src/repo3
 
 # 3. Rename both branch and folder together across multiple repos
 twigly rename \
   --old-name=WORKNAME-1234 \
   --new-name=WORKNAME-5678 \
   --dest-base=~/jira \
-  --roots=~/code/repo1,~/code/repo2 \
+  --roots=~/src/repo1,~/src/repo2 \
   --mode=sync
 
 # 4. Delete worktree across repos, stashing dirty changes with a descriptive message
 twigly delete \
   --name=WORKNAME-5678 \
-  --roots=~/code/repo1,~/code/repo2,~/code/repo3 \
+  --roots=~/src/repo1,~/src/repo2,~/src/repo3 \
   --stash="wip before cleanup" \
   --delete-branch
 ```
 
 ---
+
+## Paths (everything outside this repo)
+
+| Path | What |
+|---|---|
+| `/Applications/Twigly.app` | the app; `Contents/Resources/setup.sh install\|check\|uninstall` are its machine steps |
+| `~/.local/bin/twigly` | link to `Contents/Resources/twigly-wt.sh` (made by `setup.sh install`) |
+| `~/external/twigly.toml` | your settings: repos, `worktree_base` (never overwritten) |
+| `~/.config/twigly/config_path`, `~/.config/twigly/config.toml` | older config lookups (see below) |
+| `~/.cache/twigly/scan_cache.toml` | worktree scan cache, safe to delete |
+| `~/jira/<TASK>/<repo>` | the worktrees it makes (`worktree_base`) |
 
 ## Config (`~/external/twigly.toml`)
 
@@ -128,7 +139,7 @@ worktree_base = "~/jira"        # tasks go to ~/jira/<TASK>/<repo>
 
 [[repos]]
 name = "api"
-path = "~/code/api"
+path = "~/src/api"
 copy_files = [".env"]           # copied into this repo's new worktrees only
 # default_branch = "main"     # unset = auto-detect; main/master fall back to each other
 # remote = "origin"

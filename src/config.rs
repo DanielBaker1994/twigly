@@ -57,7 +57,7 @@ enabled = true
 
 # [[repos]]
 # name = "repo1"
-# path = "~/code/repo1"
+# path = "~/src/repo1"
 # default_branch = "main"
 # remote = "origin"
 # # Optional untracked files to copy from the repo root into every new worktree:
@@ -65,14 +65,14 @@ enabled = true
 
 # [[repos]]
 # name = "repo2"
-# path = "~/code/repo2"
+# path = "~/src/repo2"
 # default_branch = "main"
 # remote = "origin"
 # copy_files = [".env"]
 
 # [[repos]]
 # name = "repo3"
-# path = "~/code/repo3"
+# path = "~/src/repo3"
 # default_branch = "develop"
 # remote = "origin"
 # copy_files = []

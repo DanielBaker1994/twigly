@@ -36,8 +36,9 @@ rm -rf "$BUNDLE_DIR"          # never patch an old bundle: no stale signatures
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "${ROOT_DIR}/target/release/twigly" "${MACOS_DIR}/twigly"
 cp "${ROOT_DIR}/scripts/twigly-wt.sh" "${RESOURCES_DIR}/twigly-wt.sh"
+cp "${ROOT_DIR}/scripts/setup.sh" "${RESOURCES_DIR}/setup.sh"   # install hook run by ~/.dotfiles/setup.sh apps
 cp -R "${ROOT_DIR}/assets/photos" "${RESOURCES_DIR}/photos"   # daily panel background
-chmod +x "${MACOS_DIR}/twigly" "${RESOURCES_DIR}/twigly-wt.sh"
+chmod +x "${MACOS_DIR}/twigly" "${RESOURCES_DIR}/twigly-wt.sh" "${RESOURCES_DIR}/setup.sh"
 printf 'APPL????' > "${CONTENTS_DIR}/PkgInfo"
 
 # icon: cached in target/, re-rendered only when app_icon.png changes

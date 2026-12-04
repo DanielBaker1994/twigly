@@ -20,8 +20,8 @@ twigly and murmur-youtube.
 **Twigly** is a lightweight macOS menu bar app + standalone headless Bash CLI for managing Git worktrees across multiple repositories (typically 3+ repos under `~/jira/WORKNAME-1234/<repo>`).
 
 ### Separation of Concerns
-- **Standalone Bash CLI ([scripts/twigly-wt.sh](file:///Users/danielbaker/twigly/scripts/twigly-wt.sh)):** Completely independent of Rust and TOML. Takes explicit `--arg=val` (or `--arg val`) arguments including multi-repo `--roots=r1,r2,r3` and owns **all** preflight checks, Git worktree mutations (`create`, `rename`, `move`, `delete`), `.env`/file copying, named stashing, and optional `zoxide` registration.
-- **Pure-Rust macOS Menu Bar GUI ([src/](file:///Users/danielbaker/twigly/src/)):** Built with `eframe` / `egui` + `tray-icon` + `objc2-app-kit`. Launches silently into the macOS menu bar (`LSUIElement = true`, no Dock icon), opens a chromeless floating panel (`Esc` / `Cmd+W` to hide), loads & hot-reloads an external `twigly.toml` via `notify`, displays/sorts worktrees by last commit time, and invokes `scripts/twigly-wt.sh` while streaming its live output to a bottom drawer.
+- **Standalone Bash CLI ([scripts/twigly-wt.sh](file:///Users/danielbaker/src/twigly/scripts/twigly-wt.sh)):** Completely independent of Rust and TOML. Takes explicit `--arg=val` (or `--arg val`) arguments including multi-repo `--roots=r1,r2,r3` and owns **all** preflight checks, Git worktree mutations (`create`, `rename`, `move`, `delete`), `.env`/file copying, named stashing, and optional `zoxide` registration.
+- **Pure-Rust macOS Menu Bar GUI ([src/](file:///Users/danielbaker/src/twigly/src/)):** Built with `eframe` / `egui` + `tray-icon` + `objc2-app-kit`. Launches silently into the macOS menu bar (`LSUIElement = true`, no Dock icon), opens a chromeless floating panel (`Esc` / `Cmd+W` to hide), loads & hot-reloads an external `twigly.toml` via `notify`, displays/sorts worktrees by last commit time, and invokes `scripts/twigly-wt.sh` while streaming its live output to a bottom drawer.
 
 ---
 
@@ -29,20 +29,20 @@ twigly and murmur-youtube.
 
 | Path | Purpose |
 | :--- | :--- |
-| [Makefile](file:///Users/danielbaker/twigly/Makefile) | `make`, `make install` (build + zip → `setup.sh apps`), `make clean`, `make test`, `make help` |
-| [Cargo.toml](file:///Users/danielbaker/twigly/Cargo.toml) | Rust dependencies (`eframe`/`egui` 0.31, `tray-icon` 0.20, `notify` 8, `rfd` 0.15, `objc2` 0.6 / `objc2-app-kit` 0.3, `serde`/`toml`, `chrono`, `image`) |
-| [scripts/twigly-wt.sh](file:///Users/danielbaker/twigly/scripts/twigly-wt.sh) | Standalone Bash 3.2+ / 5+ CLI (`preflight`, `create`, `rename`, `move`, `delete`); supports `--arg=val` and `--arg val`; `zoxide` enabled by default and skipped gracefully if not installed |
-| [scripts/bundle_macos.sh](file:///Users/danielbaker/twigly/scripts/bundle_macos.sh) | Builds release binary, assembles a fresh `target/bundle/Twigly.app` (icon, `Info.plist` with `LSUIElement = true`, `Resources/twigly-wt.sh`, photos), `xattr -cr`, signs with the stable identity (Developer ID › first keychain cert, i.e. the shared `kitchen-sink codesign` › ad-hoc) and verifies. Never touches /Applications |
-| [tests/test_twigly_wt.sh](file:///Users/danielbaker/twigly/tests/test_twigly_wt.sh) | 22-assertion integration test suite for `twigly-wt.sh` across 3 temp repos (`repo1`, `repo2`, `repo3`) |
-| [src/main.rs](file:///Users/danielbaker/twigly/src/main.rs) | Entrypoint; starts hidden in menu bar by default (`--show` opens window immediately) |
-| [src/config.rs](file:///Users/danielbaker/twigly/src/config.rs) | TOML resolution (`$TWIGLY_CONFIG` → `~/.config/twigly/config_path` → `~/external/twigly.toml` → legacy `~/.config/twigly/config.toml`), starter template, `add_repo_to_config`, and the `notify` file watcher |
-| [src/discovery.rs](file:///Users/danielbaker/twigly/src/discovery.rs) | Parallel read-only scanner (`git worktree list --porcelain`, `git log -1 --format=%ct%x00%s`, `git status --porcelain=v1`) + sort by last commit time |
-| [src/bash_bridge.rs](file:///Users/danielbaker/twigly/src/bash_bridge.rs) | Locates `twigly-wt.sh`, translates TOML settings into `--arg=val` CLI arguments, spawns `bash`, and streams stdout/stderr lines to the GUI |
-| [src/gui/](file:///Users/danielbaker/twigly/src/gui/) | `egui` UI. See the table in §3 |
-| [src/gui/tray.rs](file:///Users/danielbaker/twigly/src/gui/tray.rs) | macOS menu bar icon (`assets/tray_icon.png` template image) + right-click menu (`Open Twigly`, `Reload Config`, `Open twigly.toml`, `Quit Twigly`) |
-| [src/gui/macos.rs](file:///Users/danielbaker/twigly/src/gui/macos.rs) | AppKit `activateIgnoringOtherApps` / `hide`, `open -t` editor launch, and `pbcopy` clipboard helper |
-| [assets/tray_icon.svg](file:///Users/danielbaker/twigly/assets/tray_icon.svg) | Vector source for the tiny-twigs-on-a-branch icon (`assets/tray_icon.png` 36x36 monochrome template, `assets/app_icon.png` 256x256 Spotlight icon) |
-| [README.md](file:///Users/danielbaker/twigly/README.md) | `make` targets, CLI option reference, and external TOML docs |
+| [Makefile](file:///Users/danielbaker/src/twigly/Makefile) | `make`, `make install` (build + zip → `setup.sh apps`), `make clean`, `make test`, `make help` |
+| [Cargo.toml](file:///Users/danielbaker/src/twigly/Cargo.toml) | Rust dependencies (`eframe`/`egui` 0.31, `tray-icon` 0.20, `notify` 8, `rfd` 0.15, `objc2` 0.6 / `objc2-app-kit` 0.3, `serde`/`toml`, `chrono`, `image`) |
+| [scripts/twigly-wt.sh](file:///Users/danielbaker/src/twigly/scripts/twigly-wt.sh) | Standalone Bash 3.2+ / 5+ CLI (`preflight`, `create`, `rename`, `move`, `delete`); supports `--arg=val` and `--arg val`; `zoxide` enabled by default and skipped gracefully if not installed |
+| [scripts/bundle_macos.sh](file:///Users/danielbaker/src/twigly/scripts/bundle_macos.sh) | Builds release binary, assembles a fresh `target/bundle/Twigly.app` (icon, `Info.plist` with `LSUIElement = true`, `Resources/twigly-wt.sh`, photos), `xattr -cr`, signs with the stable identity (Developer ID › first keychain cert, i.e. the shared `kitchen-sink codesign` › ad-hoc) and verifies. Never touches /Applications |
+| [tests/test_twigly_wt.sh](file:///Users/danielbaker/src/twigly/tests/test_twigly_wt.sh) | 22-assertion integration test suite for `twigly-wt.sh` across 3 temp repos (`repo1`, `repo2`, `repo3`) |
+| [src/main.rs](file:///Users/danielbaker/src/twigly/src/main.rs) | Entrypoint; starts hidden in menu bar by default (`--show` opens window immediately) |
+| [src/config.rs](file:///Users/danielbaker/src/twigly/src/config.rs) | TOML resolution (`$TWIGLY_CONFIG` → `~/.config/twigly/config_path` → `~/external/twigly.toml` → legacy `~/.config/twigly/config.toml`), starter template, `add_repo_to_config`, and the `notify` file watcher |
+| [src/discovery.rs](file:///Users/danielbaker/src/twigly/src/discovery.rs) | Parallel read-only scanner (`git worktree list --porcelain`, `git log -1 --format=%ct%x00%s`, `git status --porcelain=v1`) + sort by last commit time |
+| [src/bash_bridge.rs](file:///Users/danielbaker/src/twigly/src/bash_bridge.rs) | Locates `twigly-wt.sh`, translates TOML settings into `--arg=val` CLI arguments, spawns `bash`, and streams stdout/stderr lines to the GUI |
+| [src/gui/](file:///Users/danielbaker/src/twigly/src/gui/) | `egui` UI. See the table in §3 |
+| [src/gui/tray.rs](file:///Users/danielbaker/src/twigly/src/gui/tray.rs) | macOS menu bar icon (`assets/tray_icon.png` template image) + right-click menu (`Open Twigly`, `Reload Config`, `Open twigly.toml`, `Quit Twigly`) |
+| [src/gui/macos.rs](file:///Users/danielbaker/src/twigly/src/gui/macos.rs) | AppKit `activateIgnoringOtherApps` / `hide`, `open -t` editor launch, and `pbcopy` clipboard helper |
+| [assets/tray_icon.svg](file:///Users/danielbaker/src/twigly/assets/tray_icon.svg) | Vector source for the tiny-twigs-on-a-branch icon (`assets/tray_icon.png` 36x36 monochrome template, `assets/app_icon.png` 256x256 Spotlight icon) |
+| [README.md](file:///Users/danielbaker/src/twigly/README.md) | `make` targets, CLI option reference, and external TOML docs |
 
 ---
 

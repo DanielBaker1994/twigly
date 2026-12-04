@@ -1,5 +1,7 @@
 # Twigly
 
+@~/.dotfiles/CONVENTIONS.md
+
 ## Release rule (owner, 2026-11-30)
 
 After every change that lands on `main`: commit, then **`make release`**. It pushes, builds and
