@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2088  # "~/..." in messages is display text
 # setup.sh: Twigly's machine steps; ships as Twigly.app/Contents/Resources/setup.sh (~/.dotfiles/CONVENTIONS.md).
-#   setup.sh install|check|permissions|stop|uninstall   (~/.dotfiles/setup.sh apps runs install + permissions)
+#   setup.sh install|check|permissions|stop|logs|uninstall   (~/.dotfiles/setup.sh apps runs install + permissions)
 #   DRY=1 setup.sh install   print the commands only.  Settings in ~/external/twigly.toml are kept.
 set -uo pipefail
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -50,6 +50,8 @@ permissions() { :; }   # none needed
 
 stop() { try pkill -f "$APP/Contents/MacOS/"; }
 
+logs() { echo "$HOME/Library/Logs/twigly/twigly.log"; }
+
 uninstall() {
     stop
     [ -L "$LINK" ] && run rm "$LINK"
@@ -62,6 +64,7 @@ case "${1:-}" in
     check) check ;;
     permissions) permissions ;;
     stop) stop ;;
+    logs) logs ;;
     uninstall) uninstall ;;
     *) sed -n '3,5p' "$0" >&2; exit 2 ;;
 esac

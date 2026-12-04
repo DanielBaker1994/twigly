@@ -17,11 +17,7 @@ pub const STARTER_TOML_TEMPLATE: &str = r#"# ===================================
 # same Twigly build works on every computer — nothing machine-specific is
 # committed anywhere. Twigly reloads automatically when you save this file.
 #
-# Resolution order:
-#   1. $TWIGLY_CONFIG environment variable
-#   2. ~/.config/twigly/config_path (set via "Use a different config file…")
-#   3. ~/external/twigly.toml (default)
-#   4. ~/.config/twigly/config.toml (legacy)
+# Lives at ~/external/twigly.toml ($TWIGLY_CONFIG overrides it for tests).
 # =============================================================================
 
 # Base directory where new multi-repo worktree ticket folders are created.
@@ -164,10 +160,6 @@ pub fn expand_path(raw: &str) -> PathBuf {
     PathBuf::from(expanded.as_ref())
 }
 
-pub fn pointer_file_path() -> PathBuf {
-    expand_path("~/.config/twigly/config_path")
-}
-
 /// Default config location: `~/external/twigly.toml`, next to the other
 /// per-machine files (e.g. `~/external/.bashrc`) so the same Twigly build works
 /// on every computer without committing machine paths anywhere.
@@ -175,18 +167,8 @@ pub fn default_config_path() -> PathBuf {
     expand_path("~/external/twigly.toml")
 }
 
-/// Where older builds kept the config; still read if `~/external/twigly.toml`
-/// doesn't exist yet.
-pub fn legacy_config_path() -> PathBuf {
-    expand_path("~/.config/twigly/config.toml")
-}
-
-/// Resolves which TOML config path Twigly should load.
-/// Priority:
-///   1. $TWIGLY_CONFIG
-///   2. ~/.config/twigly/config_path (pointer set via "Use a different config file…")
-///   3. ~/external/twigly.toml
-///   4. ~/.config/twigly/config.toml (legacy, only if 3 doesn't exist)
+/// Which TOML config Twigly loads: $TWIGLY_CONFIG (tests, dev), else `~/external/twigly.toml`
+/// (~/.dotfiles/CONVENTIONS.md: one place for a person's per-machine settings).
 pub fn resolve_config_path() -> PathBuf {
     if let Ok(env_path) = std::env::var(CONFIG_ENV_VAR) {
         let trimmed = env_path.trim();
@@ -194,34 +176,7 @@ pub fn resolve_config_path() -> PathBuf {
             return expand_path(trimmed);
         }
     }
-
-    let pointer = pointer_file_path();
-    if let Ok(contents) = fs::read_to_string(&pointer) {
-        let trimmed = contents.trim();
-        if !trimmed.is_empty() {
-            return expand_path(trimmed);
-        }
-    }
-
-    let default = default_config_path();
-    let legacy = legacy_config_path();
-    if !default.exists() && legacy.exists() {
-        return legacy;
-    }
-    default
-}
-
-/// Saves an external TOML path into ~/.config/twigly/config_path so Twigly
-/// remembers it across launches.
-pub fn save_config_pointer(target: &Path) -> Result<()> {
-    let pointer = pointer_file_path();
-    if let Some(parent) = pointer.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("Failed to create {}", parent.display()))?;
-    }
-    fs::write(&pointer, format!("{}\n", target.display()))
-        .with_context(|| format!("Failed to write {}", pointer.display()))?;
-    Ok(())
+    default_config_path()
 }
 
 /// Writes the richly commented starter TOML file to `target` (creating parent dirs).

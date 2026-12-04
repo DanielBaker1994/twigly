@@ -56,6 +56,7 @@ if [[ -f "$SRC_PNG" ]] && { [[ ! -f "$ICNS" ]] || [[ "$SRC_PNG" -nt "$ICNS" ]]; 
 fi
 [[ -f "$ICNS" ]] && cp "$ICNS" "${RESOURCES_DIR}/AppIcon.icns"
 
+VERSION="1.0.$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo 0)"   # same scheme as bansho: 1.0.<commits>
 printf '[3/4] Info.plist (LSUIElement = true for menu bar app)\n'
 cat > "${CONTENTS_DIR}/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -77,9 +78,9 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>${VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>${VERSION}</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>LSUIElement</key>

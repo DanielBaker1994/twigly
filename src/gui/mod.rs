@@ -8,7 +8,7 @@ pub mod tray;
 
 use crate::bash_bridge::{spawn_script, BridgeEvent, LogStream, OutputLine};
 use crate::config::{
-    add_repo_to_config, load_config, resolve_config_path, save_config_pointer,
+    add_repo_to_config, load_config, resolve_config_path,
     write_starter_config, ConfigState, ConfigWatcher,
 };
 use crate::discovery::{
@@ -89,7 +89,6 @@ enum Intent {
     RevealConfig,
     CopyConfigPath,
     ReloadConfig,
-    LinkConfig,
     CreateStarterConfig,
     AddRepo,
     Refresh,
@@ -188,6 +187,7 @@ impl TwiglyApp {
 
         let config_path = resolve_config_path();
         let config_state = load_config(&config_path);
+        crate::applog::info("config", &format!("loaded {}: {}", config_path.display(), if config_state.config().is_some() { "ok" } else { "not usable" }));
         let config_watcher = ConfigWatcher::watch(&config_path).ok();
 
         let (task_refresh_tx, task_refresh_rx) = mpsc::channel();
@@ -237,6 +237,7 @@ impl TwiglyApp {
         let path = resolve_config_path();
         self.config_state = load_config(&path);
         self.config_watcher = ConfigWatcher::watch(&path).ok();
+        crate::applog::info("config", &format!("loaded {}: {}", path.display(), if self.config_state.config().is_some() { "ok" } else { "not usable" }));
         if announce {
             self.set_status(StatusTone::Info, "Config reloaded");
         }
@@ -303,10 +304,11 @@ impl TwiglyApp {
     }
 
     fn set_status(&mut self, tone: StatusTone, text: impl Into<String>) {
-        self.status = Some(Status {
-            text: text.into(),
-            tone,
-        });
+        let text = text.into();
+        if matches!(tone, StatusTone::Err) {
+            crate::applog::error("status", &text);
+        }
+        self.status = Some(Status { text, tone });
     }
 
     fn set_visible(&mut self, ctx: &egui::Context, visible: bool) {
@@ -456,10 +458,14 @@ impl TwiglyApp {
             while let Ok(ev) = job.rx.try_recv() {
                 match ev {
                     BridgeEvent::Line(l) => {
+                        crate::applog::info("action", &l.text);
                         job.lines.push(l.clone());
                         self.log.push(l);
                     }
-                    BridgeEvent::Finished { exit_code } => action_done = Some(exit_code),
+                    BridgeEvent::Finished { exit_code } => {
+                        crate::applog::info("action", &format!("exit {exit_code}"));
+                        action_done = Some(exit_code);
+                    }
                 }
             }
             if self.log.len() > 2000 {
@@ -548,6 +554,7 @@ impl TwiglyApp {
         if self.action.is_some() {
             return;
         }
+        crate::applog::info("action", &format!("$ twigly-wt.sh {}", args.join(" ")));
         let ctx_clone = ctx.clone();
         let rx = spawn_script(args, move || ctx_clone.request_repaint());
         self.status = None;
@@ -646,17 +653,6 @@ impl TwiglyApp {
                 self.set_status(StatusTone::Info, format!("Copied {p}"));
             }
             Intent::ReloadConfig => self.reload_config(ctx, true),
-            Intent::LinkConfig => {
-                if let Some(picked) = rfd::FileDialog::new()
-                    .add_filter("TOML", &["toml"])
-                    .pick_file()
-                {
-                    match save_config_pointer(&picked) {
-                        Ok(()) => self.reload_config(ctx, true),
-                        Err(e) => self.set_status(StatusTone::Err, format!("{e}")),
-                    }
-                }
-            }
             Intent::CreateStarterConfig => {
                 let path = self.config_state.path().to_path_buf();
                 match write_starter_config(&path) {
@@ -736,9 +732,6 @@ impl TwiglyApp {
                     }
                     if menu_item(ui, "Reload config", TEXT) {
                         out.push(Intent::ReloadConfig);
-                    }
-                    if menu_item(ui, "Use a different config file…", TEXT) {
-                        out.push(Intent::LinkConfig);
                     }
                     menu_separator(ui);
                     if menu_item(ui, "Quit Twigly", TEXT) {
@@ -1071,9 +1064,6 @@ impl TwiglyApp {
                     if ui.add(Btn::new("Create empty config", Tone::Secondary)).clicked() {
                         out.push(Intent::CreateStarterConfig);
                     }
-                    if ui.add(Btn::new("Use an existing file…", Tone::Ghost)).clicked() {
-                        out.push(Intent::LinkConfig);
-                    }
                 }
                 ConfigState::EmptyRepos { .. } => {
                     if ui.add(Btn::new("Add repository…", Tone::Primary).icon(Icon::Plus)).clicked() {
@@ -1086,9 +1076,6 @@ impl TwiglyApp {
                 _ => {
                     if ui.add(Btn::new("Open config file", Tone::Primary)).clicked() {
                         out.push(Intent::OpenConfig);
-                    }
-                    if ui.add(Btn::new("Use a different file…", Tone::Secondary)).clicked() {
-                        out.push(Intent::LinkConfig);
                     }
                 }
             });

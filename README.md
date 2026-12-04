@@ -118,7 +118,7 @@ twigly delete \
 | `/Applications/Twigly.app` | the app; `Contents/Resources/setup.sh install\|check\|uninstall` are its machine steps |
 | `~/.local/bin/twigly` | link to `Contents/Resources/twigly-wt.sh` (made by `setup.sh install`) |
 | `~/external/twigly.toml` | your settings: repos, `worktree_base` (never overwritten) |
-| `~/.config/twigly/config_path`, `~/.config/twigly/config.toml` | older config lookups (see below) |
+| `~/Library/Logs/twigly/twigly.log` | log: start, config loads, every action's command, output and exit code (1 MB, then `.log.1`) |
 | `~/.cache/twigly/scan_cache.toml` | worktree scan cache, safe to delete |
 | `~/jira/<TASK>/<repo>` | the worktrees it makes (`worktree_base`) |
 
@@ -126,11 +126,7 @@ twigly delete \
 
 Twigly's config is per machine and lives **outside this repo**, in `~/external/twigly.toml`, next to `~/external/.bashrc`. The same build works on every computer, and you never commit machine paths. On a new machine, open Twigly and click **Add repository…** for each repo (or copy your `twigly.toml` over). The app appends a `[[repos]]` entry for each one.
 
-Resolution order:
-1. `TWIGLY_CONFIG` environment variable
-2. `~/.config/twigly/config_path`: a pointer file, set via **⋯ → Use a different config file…**
-3. `~/external/twigly.toml` (default; created here if missing)
-4. `~/.config/twigly/config.toml`: legacy location, read only if 3 doesn't exist
+`$TWIGLY_CONFIG` overrides the path (tests, dev); there is no other lookup.
 
 Edits reload live in the app, no restart needed. Example:
 
