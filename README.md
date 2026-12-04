@@ -119,7 +119,7 @@ twigly delete \
 | `~/.local/bin/twigly` | link to `Contents/Resources/twigly-wt.sh` (made by `setup.sh install`) |
 | `~/external/twigly.toml` | your settings: repos, `worktree_base` (never overwritten) |
 | `~/Library/Logs/twigly/twigly.log` | log: start, config loads, every action's command, output and exit code (1 MB, then `.log.1`) |
-| `~/.cache/twigly/scan_cache.toml` | worktree scan cache, safe to delete |
+| `~/Library/Caches/twigly/scan_cache.toml` | worktree scan cache, safe to delete |
 | `~/jira/<TASK>/<repo>` | the worktrees it makes (`worktree_base`) |
 
 ## Config (`~/external/twigly.toml`)

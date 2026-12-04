@@ -143,7 +143,7 @@ struct DiskCache {
 
 impl ScanCache {
     fn cache_path() -> PathBuf {
-        expand_path("~/.cache/twigly/scan_cache.toml")
+        expand_path("~/Library/Caches/twigly/scan_cache.toml")
     }
 
     pub fn load() -> Self {
