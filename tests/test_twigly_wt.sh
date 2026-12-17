@@ -205,5 +205,55 @@ assert_exists "${JIRA}/WORK-7001/repo1/.git" "main repo alongside master repo in
 assert_exists "${JIRA}/WORK-7002/legacy/.git" "--base=main falls back to master when main doesn't exist"
 assert_eq "$(git -C "$MWORK" rev-parse origin/master)" "$(git -C "${JIRA}/WORK-7002/legacy" rev-parse HEAD)" "worktree starts from origin/master"
 
+printf '\n--- Test 8: Reset --hard against remote branch (with fetch + remotes/ prefix) and local branch ---\n'
+# Create a worktree in repo2 for reset testing
+"$TWIGLY" create --name=WORK-8001 --dest="${JIRA}/WORK-8001" --roots="${R2}" --no-zoxide >/dev/null
+WT8="${JIRA}/WORK-8001/repo2"
+
+# Push a brand-new remote branch `feature/1234` from a second clone so repo2 doesn't have it locally yet
+R2_OTHER="${TMP_ROOT}/repos/repo2_other"
+git clone "${TMP_ROOT}/remotes/repo2.git" "$R2_OTHER" >/dev/null 2>&1
+git -C "$R2_OTHER" config user.email "test@twigly.dev"
+git -C "$R2_OTHER" config user.name "Twigly Test"
+git -C "$R2_OTHER" checkout -b feature/1234 >/dev/null 2>&1
+printf 'from remote 1234\n' > "${R2_OTHER}/remote.txt"
+git -C "$R2_OTHER" add remote.txt
+git -C "$R2_OTHER" commit -m "remote feature 1234" >/dev/null 2>&1
+git -C "$R2_OTHER" push -u origin feature/1234 >/dev/null 2>&1
+REMOTE_SHA="$(git -C "$R2_OTHER" rev-parse HEAD)"
+
+# Preflight allows remote ref even before fetch (warns), and strips `remotes/` prefix pasted from `git branch -a`
+"$TWIGLY" preflight reset --path="$WT8" --roots="$R2" --target="  remotes/origin/feature/1234  " --no-zoxide >/dev/null
+assert_eq "0" "$?" "preflight reset succeeds for unfetched remotes/origin/... branch"
+
+# Actual reset fetches and hard-resets the worktree branch to match origin/feature/1234
+"$TWIGLY" reset --path="$WT8" --roots="$R2" --target="remotes/origin/feature/1234" --no-zoxide >/dev/null
+assert_eq "$REMOTE_SHA" "$(git -C "$WT8" rev-parse HEAD)" "reset --hard matches fetched remote branch commit"
+assert_eq "WORK-8001" "$(git -C "$WT8" symbolic-ref --short HEAD)" "worktree stays on its own branch name"
+assert_exists "${WT8}/remote.txt" "remote branch file present after reset --hard"
+
+# Create a local branch with a distinct commit, dirty the worktree, and reset --hard with --stash
+git -C "$R2" checkout -b local-target >/dev/null 2>&1
+printf 'from local target\n' > "${R2}/local.txt"
+git -C "$R2" add local.txt
+git -C "$R2" commit -m "local target commit" >/dev/null 2>&1
+LOCAL_SHA="$(git -C "$R2" rev-parse HEAD)"
+git -C "$R2" checkout main >/dev/null 2>&1
+
+printf 'dirty before reset\n' >> "${WT8}/README.md"
+"$TWIGLY" reset --path="$WT8" --roots="$R2" --target="local-target" --stash="saved before reset" --no-zoxide >/dev/null
+assert_eq "$LOCAL_SHA" "$(git -C "$WT8" rev-parse HEAD)" "reset --hard matches local branch commit"
+assert_eq "1" "$(git -C "$R2" stash list | grep -c 'saved before reset')" "stash saved before reset when --stash passed"
+
+# Preflight blocks on unknown branch and on main checkout
+set +e
+"$TWIGLY" preflight reset --path="$WT8" --roots="$R2" --target="does-not-exist" --no-zoxide >/dev/null 2>&1
+rc_missing=$?
+"$TWIGLY" preflight reset --path="$R2" --roots="$R2" --target="local-target" --no-zoxide >/dev/null 2>&1
+rc_main=$?
+set -e
+assert_eq "2" "$rc_missing" "preflight reset blocks on unknown local branch"
+assert_eq "2" "$rc_main" "preflight reset refuses main repo checkout"
+
 printf '\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

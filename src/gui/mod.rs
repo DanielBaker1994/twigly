@@ -15,7 +15,7 @@ use crate::discovery::{
     refresh_worktrees, relative_time, scan_all_repos_cached, CachedWorktree, RepoSnapshot,
     ScanCache, ScanMode, SortOrder, WorktreeEntry,
 };
-use crate::gui::dialogs::{CheckResult, CreateDlg, DeleteDlg, Dialog, DialogOutcome, RenameDlg};
+use crate::gui::dialogs::{CheckResult, CreateDlg, DeleteDlg, Dialog, DialogOutcome, RenameDlg, ResetDlg};
 use crate::gui::model::{
     ahead_phrase, group_tasks, parse_check_line, plural, pretty_path, sort_tasks, status_phrase,
     TaskGroup,
@@ -82,6 +82,7 @@ enum Intent {
     ClearSelection(Vec<PathBuf>),
     SelectAll(Vec<PathBuf>),
     Delete { task: TaskGroup, only: Option<WorktreeEntry> },
+    Reset(WorktreeEntry),
     Reveal(PathBuf),
     Terminal(PathBuf),
     Copy(String),
@@ -639,6 +640,9 @@ impl TwiglyApp {
             Intent::Delete { task, only } => {
                 self.dialog = Some(Dialog::Delete(DeleteDlg::new(task, only)))
             }
+            Intent::Reset(wt) => {
+                self.dialog = Some(Dialog::Reset(ResetDlg::new(wt, ctx)))
+            }
             Intent::Reveal(p) => macos::reveal_in_finder(&p),
             Intent::Terminal(p) => macos::open_in_terminal(&p),
             Intent::Copy(text) => {
@@ -1155,7 +1159,7 @@ impl TwiglyApp {
             });
     }
 
-    fn run_screenshot_scene(&mut self) {
+    fn run_screenshot_scene(&mut self, ctx: &egui::Context) {
         if self.snap.is_none() || self.snap_scene_done || !self.has_scanned {
             return;
         }
@@ -1193,6 +1197,13 @@ impl TwiglyApp {
                     let mut d = RenameDlg::new(t);
                     d.new_name.push_str("-v2");
                     self.dialog = Some(Dialog::Rename(d));
+                }
+            }
+            "reset" => {
+                if let Some(m) = first.and_then(|t| t.members.into_iter().next()) {
+                    let mut d = ResetDlg::new(m, ctx);
+                    d.target = std::env::var("TWIGLY_SCREENSHOT_TARGET").unwrap_or_else(|_| "origin/main".into());
+                    self.dialog = Some(Dialog::Reset(d));
                 }
             }
             "add" => {
@@ -1272,7 +1283,7 @@ impl eframe::App for TwiglyApp {
         }
 
         self.poll_background(ctx);
-        self.run_screenshot_scene();
+        self.run_screenshot_scene(ctx);
         let mut intents = self.handle_shortcuts(ctx);
 
         // Rounded window body (the native window itself is transparent).
@@ -1660,6 +1671,9 @@ fn member_row(
             menu_separator(ui);
             if menu_item(ui, &format!("Rename {}…", task.name), TEXT) {
                 out.push(Intent::Rename(task.clone()));
+            }
+            if menu_item(ui, "Reset hard…", TEXT) {
+                out.push(Intent::Reset(m.clone()));
             }
             let label = if task.members.len() > 1 {
                 format!("Delete from {} only…", m.repo_name)

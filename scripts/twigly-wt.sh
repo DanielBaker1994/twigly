@@ -33,6 +33,7 @@ RENAME_MODE="sync"
 WT_NAME=""
 OLD_NAME=""
 NEW_NAME=""
+TARGET_REF=""
 DEST_DIR=""
 DEST_BASE=""
 EXACT_FROM=""
@@ -293,6 +294,57 @@ worktree_dirty_summary() {
 worktree_unpushed_count() {
   local wt_path="$1"
   git -C "$wt_path" rev-list --count '@{upstream}..HEAD' 2>/dev/null || printf '0\n'
+}
+
+# Normalizes a user-supplied branch/ref (e.g. from `git branch -a`):
+# trims whitespace, strips leading `* ` / `+ `, and turns `remotes/<remote>/<branch>`
+# into `<remote>/<branch>` unless a local branch literally has that name.
+normalize_target_ref() {
+  local root="$1"
+  local ref="$2"
+  ref="${ref#"${ref%%[![:space:]]*}"}"
+  ref="${ref%"${ref##*[![:space:]]}"}"
+  case "$ref" in
+    "* "*|"+ "*)
+      ref="${ref#? }"
+      ref="${ref#"${ref%%[![:space:]]*}"}"
+      ;;
+  esac
+  if [[ -z "$ref" ]]; then
+    printf '\n'
+    return 0
+  fi
+  if git -C "$root" show-ref --verify --quiet "refs/heads/${ref}" 2>/dev/null; then
+    printf '%s\n' "$ref"
+    return 0
+  fi
+  if [[ "$ref" == remotes/* ]]; then
+    local stripped="${ref#remotes/}"
+    if git -C "$root" show-ref --verify --quiet "refs/${ref}" 2>/dev/null \
+       || split_remote_ref "$root" "$stripped" >/dev/null 2>&1; then
+      ref="$stripped"
+    fi
+  fi
+  printf '%s\n' "$ref"
+}
+
+# If <ref> starts with `<remote>/` for a configured remote in <root>,
+# prints `<remote>|<branch>` and returns 0; otherwise returns 1.
+split_remote_ref() {
+  local root="$1"
+  local ref="$2"
+  local r
+  while IFS= read -r r; do
+    [[ -z "$r" ]] && continue
+    if [[ "$ref" == "${r}/"* ]]; then
+      local branch="${ref#"${r}/"}"
+      if [[ -n "$branch" ]]; then
+        printf '%s|%s\n' "$r" "$branch"
+        return 0
+      fi
+    fi
+  done < <(git -C "$root" remote 2>/dev/null || true)
+  return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -666,6 +718,111 @@ preflight_delete() {
   [[ "$PREFLIGHT_BLOCKERS" -eq 0 ]] && return 0 || return 2
 }
 
+preflight_reset() {
+  PREFLIGHT_BLOCKERS=0
+  PREFLIGHT_WARNINGS=0
+
+  if [[ -z "$WT_NAME" && -z "$EXACT_FROM" ]]; then
+    log_block "Either --name or --path is required for reset"
+    return 2
+  fi
+  if [[ -z "$TARGET_REF" ]]; then
+    log_block "Missing required --target for reset"
+    return 2
+  fi
+  if [[ "${#ROOTS[@]}" -eq 0 ]]; then
+    log_block "At least one repo root (--roots / -r) is required"
+    return 2
+  fi
+
+  local root
+  for root in "${ROOTS[@]}"; do
+    local repo_name
+    repo_name="$(basename "$root")"
+    if ! is_git_repo "$root"; then
+      log_block "[${repo_name}] Not a valid Git repository: ${root}"
+      continue
+    fi
+
+    local info
+    info="$(find_worktree_in_repo "$root" "$WT_NAME" "$EXACT_FROM")"
+    if [[ -z "$info" ]]; then
+      log_block "[${repo_name}] Worktree '${WT_NAME:-$EXACT_FROM}' not found"
+      continue
+    fi
+
+    local wt_path wt_branch wt_locked wt_is_main
+    IFS='|' read -r wt_path wt_branch wt_locked wt_is_main <<< "$info"
+
+    if [[ "$wt_is_main" == "1" ]]; then
+      log_block "[${repo_name}] Refusing to reset the main repository checkout: ${wt_path}"
+      continue
+    fi
+
+    local norm_target
+    norm_target="$(normalize_target_ref "$root" "$TARGET_REF")"
+    if [[ -z "$norm_target" ]]; then
+      log_block "[${repo_name}] Missing target branch or ref"
+      continue
+    fi
+
+    local target_sha=""
+    target_sha="$(git -C "$root" rev-parse --verify --quiet "${norm_target}^{commit}" 2>/dev/null || true)"
+    local remote_split=""
+    remote_split="$(split_remote_ref "$root" "$norm_target" || true)"
+
+    if [[ -z "$target_sha" ]]; then
+      if [[ "$NO_FETCH" -eq 0 && -n "$remote_split" ]]; then
+        local r_name r_branch
+        IFS='|' read -r r_name r_branch <<< "$remote_split"
+        log_warn "[${repo_name}] Ref '${norm_target}' not found locally — will attempt fetch from '${r_name}'"
+        PREFLIGHT_WARNINGS=$((PREFLIGHT_WARNINGS + 1))
+      else
+        log_block "[${repo_name}] Target branch or ref not found: ${norm_target}"
+        continue
+      fi
+    fi
+
+    local dirty staged unstaged untracked
+    dirty="$(worktree_dirty_summary "$wt_path")"
+    IFS='|' read -r staged unstaged untracked <<< "$dirty"
+    if (( staged + unstaged > 0 )); then
+      if [[ -n "$STASH_MSG" ]]; then
+        log_warn "[${repo_name}] Dirty worktree (staged:${staged}, modified:${unstaged}, untracked:${untracked}) — will stash as '${STASH_MSG}' before reset"
+      else
+        log_warn "[${repo_name}] Dirty worktree (staged:${staged}, modified:${unstaged}, untracked:${untracked}) — tracked changes will be discarded"
+      fi
+      PREFLIGHT_WARNINGS=$((PREFLIGHT_WARNINGS + 1))
+    elif (( untracked > 0 )); then
+      if [[ -n "$STASH_MSG" ]]; then
+        log_warn "[${repo_name}] Dirty worktree (staged:${staged}, modified:${unstaged}, untracked:${untracked}) — will stash as '${STASH_MSG}' before reset"
+        PREFLIGHT_WARNINGS=$((PREFLIGHT_WARNINGS + 1))
+      else
+        log_info "[${repo_name}] ${untracked} untracked file(s) will remain untouched by reset --hard"
+      fi
+    fi
+
+    if [[ -n "$target_sha" ]]; then
+      local lost
+      lost="$(git -C "$wt_path" rev-list --count "${target_sha}..HEAD" 2>/dev/null || printf '0\n')"
+      if [[ "$lost" -gt 0 ]]; then
+        log_warn "[${repo_name}] ${lost} commit(s) on '${wt_branch:-HEAD}' are not in '${norm_target}' — reset --hard will move HEAD away from them"
+        PREFLIGHT_WARNINGS=$((PREFLIGHT_WARNINGS + 1))
+      fi
+      local short_sha subject
+      short_sha="$(git -C "$root" rev-parse --short "$target_sha" 2>/dev/null || printf '%s' "$target_sha")"
+      subject="$(git -C "$root" log -1 --format=%s "$target_sha" 2>/dev/null || true)"
+      if [[ "$PREFLIGHT_BLOCKERS" -eq 0 ]]; then
+        log_ok "[${repo_name}] Ready to reset '${wt_branch:-HEAD}' -> ${norm_target} (${short_sha}: ${subject})"
+      fi
+    elif [[ "$PREFLIGHT_BLOCKERS" -eq 0 ]]; then
+      log_ok "[${repo_name}] Ready to fetch & reset '${wt_branch:-HEAD}' -> ${norm_target}"
+    fi
+  done
+
+  [[ "$PREFLIGHT_BLOCKERS" -eq 0 ]] && return 0 || return 2
+}
+
 # ---------------------------------------------------------------------------
 # Mutating operations
 # ---------------------------------------------------------------------------
@@ -881,6 +1038,61 @@ do_delete() {
   done
 }
 
+do_reset() {
+  preflight_reset || return $?
+
+  local timestamp
+  timestamp="$(date '+%Y-%m-%d %H:%M:%S')"
+
+  local root
+  for root in "${ROOTS[@]}"; do
+    local repo_name
+    repo_name="$(basename "$root")"
+    local info
+    info="$(find_worktree_in_repo "$root" "$WT_NAME" "$EXACT_FROM")"
+    local wt_path wt_branch wt_locked wt_is_main
+    IFS='|' read -r wt_path wt_branch wt_locked wt_is_main <<< "$info"
+
+    local norm_target
+    norm_target="$(normalize_target_ref "$root" "$TARGET_REF")"
+
+    log_info "=== [${repo_name}] Resetting worktree ==="
+
+    if [[ "$NO_FETCH" -eq 0 ]]; then
+      local remote_split=""
+      remote_split="$(split_remote_ref "$root" "$norm_target" || true)"
+      if [[ -n "$remote_split" ]]; then
+        local r_name r_branch
+        IFS='|' read -r r_name r_branch <<< "$remote_split"
+        run_cmd git -C "$root" fetch "$r_name" "$r_branch"
+      fi
+    fi
+
+    if [[ "$DRY_RUN" -eq 0 ]]; then
+      if ! git -C "$root" rev-parse --verify --quiet "${norm_target}^{commit}" >/dev/null 2>&1; then
+        log_err "[${repo_name}] Cannot resolve target ref '${norm_target}'"
+        return 1
+      fi
+    fi
+
+    if [[ -n "$STASH_MSG" ]]; then
+      local dirty staged unstaged untracked
+      dirty="$(worktree_dirty_summary "$wt_path")"
+      IFS='|' read -r staged unstaged untracked <<< "$dirty"
+      if (( staged + unstaged + untracked > 0 )); then
+        local full_msg="twigly: ${STASH_MSG} (${wt_branch:-detached} @ ${timestamp})"
+        run_cmd git -C "$wt_path" stash push -u -m "$full_msg"
+      fi
+    fi
+
+    run_cmd git -C "$wt_path" reset --hard "$norm_target"
+
+    local new_sha=""
+    new_sha="$(git -C "$wt_path" rev-parse --short HEAD 2>/dev/null || true)"
+    log_ok "[${repo_name}] Reset '${wt_branch:-HEAD}' to ${norm_target} (${new_sha})"
+  done
+}
+
 # ---------------------------------------------------------------------------
 # CLI Argument Parsing
 # ---------------------------------------------------------------------------
@@ -890,13 +1102,14 @@ usage() {
 ${SCRIPT_NAME} v${VERSION} — Standalone multi-repo Git worktree CLI
 
 Usage:
-  ${SCRIPT_NAME} [preflight] <create|rename|move|delete> [options]
+  ${SCRIPT_NAME} [preflight] <create|rename|move|delete|reset> [options]
 
 Subcommands:
   create     Create worktree(s) across one or more repo roots (fetches origin/<base> by default)
   rename     Rename branch and/or worktree folder across one or more repo roots
   move       Move worktree folder(s) to a new destination
   delete     Remove worktree(s) with optional named stash and branch deletion
+  reset      Hard-reset a worktree branch to match a local or remote branch
   preflight  Run safety checks only for any subcommand (exit 0=clear, 2=blocked)
 
 Common Options:
@@ -937,6 +1150,13 @@ Delete Options:
   --stash=<message>            Stash dirty changes with a descriptive name before deleting
   --delete-branch              Also delete the local git branch
   --force                      Force removal of dirty worktree / unmerged branch
+
+Reset Options:
+  --name=<name>                Existing branch or worktree folder name
+  --path=<path>                Exact worktree path to reset
+  --target=<ref>               Local or remote branch/ref to reset --hard to (e.g. origin/PAY-1234, remotes/origin/PAY-1234, main)
+  --stash=<message>            Stash dirty changes with a descriptive name before resetting
+  --no-fetch                   Skip git fetch when resetting to a remote branch
 EOF
 }
 
@@ -995,6 +1215,12 @@ parse_args() {
         if [[ "$has_eq" -eq 1 ]]; then NEW_NAME="$val"; shift; else
           [[ $# -lt 2 ]] && { log_err "--new-name requires a value"; exit 1; }
           NEW_NAME="$2"; shift 2
+        fi
+        ;;
+      --target)
+        if [[ "$has_eq" -eq 1 ]]; then TARGET_REF="$val"; shift; else
+          [[ $# -lt 2 ]] && { log_err "--target requires a value"; exit 1; }
+          TARGET_REF="$2"; shift 2
         fi
         ;;
       --dest|--new-dest)
@@ -1125,7 +1351,7 @@ main() {
   if [[ "$cmd" == "preflight" ]]; then
     preflight_only=1
     if [[ $# -eq 0 ]]; then
-      log_err "preflight requires a subcommand (create|rename|move|delete)"
+      log_err "preflight requires a subcommand (create|rename|move|delete|reset)"
       exit 1
     fi
     cmd="$1"
@@ -1146,6 +1372,9 @@ main() {
       ;;
     delete)
       if [[ "$preflight_only" -eq 1 ]]; then preflight_delete; else do_delete; fi
+      ;;
+    reset)
+      if [[ "$preflight_only" -eq 1 ]]; then preflight_reset; else do_reset; fi
       ;;
     *)
       log_err "Unknown subcommand: ${cmd}"

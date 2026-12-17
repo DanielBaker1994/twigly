@@ -197,6 +197,52 @@ fn git_cmd(dir: &Path) -> Command {
     cmd
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchRef {
+    pub name: String,
+    pub is_remote: bool,
+}
+
+/// Lists all local (`refs/heads/*`) and remote (`refs/remotes/*`, excluding `*/HEAD`)
+/// branches in `repo_root`, most recently committed first.
+pub fn list_branches(repo_root: &Path) -> Vec<BranchRef> {
+    let mut cmd = git_cmd(repo_root);
+    cmd.args([
+        "for-each-ref",
+        "--sort=-committerdate",
+        "--format=%(refname)",
+        "refs/heads",
+        "refs/remotes",
+    ]);
+    let Ok(out) = cmd.output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut branches = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(name) = line.strip_prefix("refs/heads/") {
+            if !name.is_empty() {
+                branches.push(BranchRef {
+                    name: name.to_string(),
+                    is_remote: false,
+                });
+            }
+        } else if let Some(name) = line.strip_prefix("refs/remotes/") {
+            if !name.is_empty() && !name.ends_with("/HEAD") {
+                branches.push(BranchRef {
+                    name: name.to_string(),
+                    is_remote: true,
+                });
+            }
+        }
+    }
+    branches
+}
+
 /// Two-phase parallel scan across all configured repos:
 ///
 /// 1. **Phase 1 (fast, parallel per repo):** runs `git worktree list --porcelain`,
@@ -1277,5 +1323,64 @@ mod tests {
         let refreshed_missing = refresh_worktrees(&[missing], &cfg);
         assert!(refreshed_missing[0].0.is_prunable);
         assert_eq!(refreshed_missing[0].0.untracked_count, 0);
+    }
+
+    #[test]
+    fn lists_local_and_remote_branches_excluding_remote_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = dir.path().join("remote.git");
+        let repo = dir.path().join("repo");
+        Command::new("git")
+            .args(["init", "--bare", "-q", "-b", "main", &bare.to_string_lossy()])
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["clone", "-q", &bare.to_string_lossy(), &repo.to_string_lossy()])
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", &repo.to_string_lossy(), "config", "user.email", "t@t.dev"])
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", &repo.to_string_lossy(), "config", "user.name", "Test"])
+            .output()
+            .unwrap();
+        std::fs::write(repo.join("a.txt"), "one").unwrap();
+        Command::new("git")
+            .args(["-C", &repo.to_string_lossy(), "add", "a.txt"])
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", &repo.to_string_lossy(), "commit", "-q", "-m", "init"])
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", &repo.to_string_lossy(), "push", "-q", "-u", "origin", "main"])
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", &repo.to_string_lossy(), "checkout", "-q", "-b", "feat/1234"])
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["-C", &repo.to_string_lossy(), "push", "-q", "-u", "origin", "feat/1234"])
+            .output()
+            .unwrap();
+
+        let branches = list_branches(&repo);
+        assert!(branches.contains(&BranchRef {
+            name: "main".into(),
+            is_remote: false,
+        }));
+        assert!(branches.contains(&BranchRef {
+            name: "feat/1234".into(),
+            is_remote: false,
+        }));
+        assert!(branches.contains(&BranchRef {
+            name: "origin/feat/1234".into(),
+            is_remote: true,
+        }));
+        assert!(!branches.iter().any(|b| b.name.ends_with("/HEAD")));
     }
 }

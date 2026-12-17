@@ -330,3 +330,38 @@ pub fn build_delete_args(
 
     args
 }
+
+pub fn build_reset_args(
+    preflight_only: bool,
+    config: &TwiglyConfig,
+    repo_root: &Path,
+    wt_path: &Path,
+    target: &str,
+    fetch: bool,
+    stash_msg: Option<&str>,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    if preflight_only {
+        args.push("preflight".to_string());
+    }
+    args.push("reset".to_string());
+    args.push(format!("--path={}", wt_path.to_string_lossy()));
+    args.push(format!("--target={}", target.trim()));
+    args.push(format!("--roots={}", repo_root.to_string_lossy()));
+
+    if !fetch {
+        args.push("--no-fetch".to_string());
+    }
+
+    if let Some(msg) = stash_msg {
+        if !msg.trim().is_empty() {
+            args.push(format!("--stash={}", msg.trim()));
+        }
+    }
+
+    if !config.zoxide.enabled {
+        args.push("--no-zoxide".to_string());
+    }
+
+    args
+}

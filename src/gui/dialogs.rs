@@ -4,16 +4,16 @@
 //! whenever its inputs change, shows the result as a readable checklist, and
 //! only enables its primary button once the checks pass.
 
-use crate::bash_bridge::{build_create_args, build_delete_args, build_rename_args};
+use crate::bash_bridge::{build_create_args, build_delete_args, build_rename_args, build_reset_args};
 use crate::config::{RepoConfig, TwiglyConfig};
-use crate::discovery::WorktreeEntry;
+use crate::discovery::{list_branches, BranchRef, WorktreeEntry};
 use crate::gui::model::{
     ahead_phrase, group_checks, path_bases, plural, pretty_path, shorten_paths, status_phrase,
     CheckLevel, CheckLine, TaskGroup,
 };
 use crate::gui::theme::{
-    faint, paint_icon, status_dot, Btn, Icon, Tone, ACCENT, BORDER, BORDER_HI, DANGER,
-    SIZE_BODY, SIZE_SMALL, SURFACE, SURFACE_LO, TEXT, TEXT_DIM, TEXT_FAINT, WARN,
+    faint, paint_icon, status_dot, Btn, Icon, Tone, ACCENT, BORDER, BORDER_HI, DANGER, INFO,
+    SIZE_BODY, SIZE_SMALL, SURFACE, SURFACE_HI, SURFACE_LO, TEXT, TEXT_DIM, TEXT_FAINT, WARN,
 };
 use eframe::egui::{
     self, vec2, Align, Color32, CornerRadius, FontId, Id, Key, Layout, Margin, RichText, Sense,
@@ -21,6 +21,8 @@ use eframe::egui::{
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 
 const DEBOUNCE_SECS: f64 = 0.25;
 
@@ -103,6 +105,7 @@ pub enum Dialog {
     Create(CreateDlg),
     Rename(RenameDlg),
     Delete(DeleteDlg),
+    Reset(ResetDlg),
 }
 
 pub enum DialogOutcome {
@@ -121,6 +124,7 @@ impl Dialog {
             Dialog::Create(d) => &mut d.checks,
             Dialog::Rename(d) => &mut d.checks,
             Dialog::Delete(d) => &mut d.checks,
+            Dialog::Reset(d) => &mut d.checks,
         }
     }
 
@@ -129,6 +133,7 @@ impl Dialog {
             Dialog::Create(d) => &mut d.failure,
             Dialog::Rename(d) => &mut d.failure,
             Dialog::Delete(d) => &mut d.failure,
+            Dialog::Reset(d) => &mut d.failure,
         }
     }
 
@@ -150,6 +155,7 @@ impl Dialog {
             Dialog::Create(d) => d.show(ctx, cfg, busy, now),
             Dialog::Rename(d) => d.show(ctx, cfg, busy, now),
             Dialog::Delete(d) => d.show(ctx, cfg, busy, now),
+            Dialog::Reset(d) => d.show(ctx, cfg, busy, now),
         }
     }
 }
@@ -700,6 +706,274 @@ impl DeleteDlg {
                             args,
                             running: format!("Deleting {what}"),
                             success: format!("Deleted {what}"),
+                        };
+                    }
+                }
+                Some(false) => outcome = DialogOutcome::Close,
+                None => {}
+            }
+        });
+        outcome
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reset --hard
+// ---------------------------------------------------------------------------
+
+pub struct ResetDlg {
+    worktree: WorktreeEntry,
+    pub target: String,
+    fetch_first: bool,
+    stash_first: bool,
+    stash_msg: String,
+    branches: Option<Vec<BranchRef>>,
+    branches_rx: Option<Receiver<Vec<BranchRef>>>,
+    focus_pending: bool,
+    checks: Checks,
+    failure: Option<Vec<CheckLine>>,
+}
+
+impl ResetDlg {
+    pub fn new(worktree: WorktreeEntry, ctx: &egui::Context) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let repo_root = worktree.repo_root.clone();
+        let ctx_clone = ctx.clone();
+        thread::spawn(move || {
+            let list = list_branches(&repo_root);
+            let _ = tx.send(list);
+            ctx_clone.request_repaint();
+        });
+        Self {
+            worktree,
+            target: String::new(),
+            fetch_first: true,
+            stash_first: false,
+            stash_msg: "before reset".to_string(),
+            branches: None,
+            branches_rx: Some(rx),
+            focus_pending: true,
+            checks: Checks::default(),
+            failure: None,
+        }
+    }
+
+    fn poll_branches(&mut self) {
+        if let Some(rx) = &self.branches_rx {
+            if let Ok(list) = rx.try_recv() {
+                self.branches = Some(list);
+                self.branches_rx = None;
+            }
+        }
+    }
+
+    fn build_args(&self, cfg: &TwiglyConfig, preflight: bool) -> Option<Vec<String>> {
+        let target = self.target.trim();
+        if target.is_empty() {
+            return None;
+        }
+        let stash = (self.worktree.is_dirty() && self.stash_first).then_some(self.stash_msg.as_str());
+        Some(build_reset_args(
+            preflight,
+            cfg,
+            &self.worktree.repo_root,
+            &self.worktree.path,
+            target,
+            self.fetch_first,
+            stash,
+        ))
+    }
+
+    fn show(&mut self, ctx: &egui::Context, cfg: &TwiglyConfig, busy: bool, now: f64) -> DialogOutcome {
+        self.poll_branches();
+        let mut outcome = DialogOutcome::None;
+        let wt_label = self
+            .worktree
+            .branch
+            .as_deref()
+            .unwrap_or(&self.worktree.folder_label)
+            .to_string();
+        let repo_name = self.worktree.repo_name.clone();
+
+        modal(ctx, "reset_dialog", |ui| {
+            title(ui, &format!("Reset {wt_label} in {repo_name}"));
+            subtitle(
+                ui,
+                "Runs git reset --hard on this worktree so it matches a local or remote branch.",
+            );
+            ui.add_space(12.0);
+
+            field_label(ui, "Target branch or ref");
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut self.target)
+                    .hint_text(
+                        RichText::new("Type to filter, or paste e.g. origin/PAY-1234 or main")
+                            .color(TEXT_FAINT),
+                    )
+                    .font(FontId::proportional(14.0))
+                    .desired_width(f32::INFINITY)
+                    .margin(Margin::symmetric(10, 7)),
+            );
+            if self.focus_pending {
+                if resp.has_focus() {
+                    self.focus_pending = false;
+                } else {
+                    resp.request_focus();
+                }
+            }
+            ui.add_space(8.0);
+
+            // Live-filtered branch picker (local & remote)
+            inset(ui, |ui| {
+                match &self.branches {
+                    None => {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(12.0).color(TEXT_DIM));
+                            ui.label(faint("Loading local and remote branches…"));
+                        });
+                    }
+                    Some(all) => {
+                        let raw_q = self.target.trim();
+                        let norm_q = raw_q
+                            .trim_start_matches("* ")
+                            .trim_start_matches("+ ")
+                            .trim()
+                            .strip_prefix("remotes/")
+                            .unwrap_or(raw_q.trim_start_matches("* ").trim_start_matches("+ ").trim())
+                            .to_lowercase();
+                        let current_branch = self.worktree.branch.as_deref();
+                        let matches: Vec<&BranchRef> = all
+                            .iter()
+                            .filter(|b| b.is_remote || Some(b.name.as_str()) != current_branch)
+                            .filter(|b| {
+                                norm_q.is_empty() || b.name.to_lowercase().contains(&norm_q)
+                            })
+                            .collect();
+                        if matches.is_empty() {
+                            ui.label(faint("No matching local or remote branches found locally."));
+                        } else {
+                            let limit = 50usize;
+                            let mut picked: Option<String> = None;
+                            egui::ScrollArea::vertical()
+                                .id_salt("reset_branches_scroll")
+                                .max_height(140.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    for b in matches.iter().take(limit) {
+                                        let is_exact = b.name.eq_ignore_ascii_case(&norm_q);
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            vec2(ui.available_width(), 24.0),
+                                            Sense::click(),
+                                        );
+                                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        if is_exact || resp.hovered() {
+                                            let fill = if is_exact {
+                                                Color32::from_rgba_unmultiplied(110, 231, 183, 24)
+                                            } else {
+                                                SURFACE_HI
+                                            };
+                                            ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+                                        }
+                                        let mut row_ui = ui.new_child(
+                                            egui::UiBuilder::new()
+                                                .max_rect(rect.shrink2(vec2(6.0, 0.0)))
+                                                .layout(Layout::left_to_right(Align::Center)),
+                                        );
+                                        let badge = if b.is_remote { "remote" } else { "local" };
+                                        let badge_color = if b.is_remote { INFO } else { TEXT_FAINT };
+                                        row_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(badge)
+                                                        .size(SIZE_SMALL - 0.5)
+                                                        .color(badge_color),
+                                                )
+                                                .selectable(false),
+                                            );
+                                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                                let name_color = if is_exact { ACCENT } else { TEXT };
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&b.name)
+                                                            .monospace()
+                                                            .size(SIZE_SMALL)
+                                                            .color(name_color),
+                                                    )
+                                                    .truncate()
+                                                    .selectable(false),
+                                                );
+                                            });
+                                        });
+                                        if resp.clicked() {
+                                            picked = Some(b.name.clone());
+                                        }
+                                    }
+                                    if matches.len() > limit {
+                                        ui.add_space(4.0);
+                                        ui.label(faint(format!(
+                                            "Showing {limit} of {} branches — type to narrow",
+                                            matches.len()
+                                        )));
+                                    }
+                                });
+                            if let Some(p) = picked {
+                                self.target = p;
+                            }
+                        }
+                    }
+                }
+            });
+            ui.add_space(10.0);
+
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    &mut self.fetch_first,
+                    RichText::new("Fetch latest from remote first").color(TEXT),
+                );
+                ui.label(faint("when targeting a remote branch"));
+            });
+
+            if self.worktree.is_dirty() {
+                ui.add_space(4.0);
+                ui.checkbox(
+                    &mut self.stash_first,
+                    RichText::new("Stash uncommitted changes first").color(TEXT),
+                );
+                if self.stash_first {
+                    indent(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(faint("Stash name"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.stash_msg)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
+                    });
+                }
+            }
+            ui.add_space(12.0);
+
+            self.checks.update(self.build_args(cfg, true), now);
+            checks_box(
+                ui,
+                &self.checks,
+                "Choose or type a branch to check it",
+                "Ready to reset --hard",
+                "Can't reset yet",
+            );
+            failure_box(ui, &self.failure);
+
+            let label = if busy { "Resetting…" } else { "Reset --hard" };
+            let enabled = self.checks.passed() && !busy;
+            match footer(ui, label, Tone::Danger, enabled) {
+                Some(true) => {
+                    if let Some(args) = self.build_args(cfg, false) {
+                        let target = self.target.trim().to_string();
+                        outcome = DialogOutcome::Run {
+                            args,
+                            running: format!("Resetting {wt_label} in {repo_name}"),
+                            success: format!("Reset {wt_label} in {repo_name} to {target}"),
                         };
                     }
                 }
