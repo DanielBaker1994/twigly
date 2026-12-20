@@ -72,6 +72,25 @@ twigly and murmur-youtube.
 - **Multi-select rename:** tasks spanning 2+ repos show a checkbox on each row. Ticking some (not all) swaps the card's Rename for **Rename N selected** + **Clear**, which opens Rename with only the ticked worktrees' roots (the dialog says which repos stay on the old name). The selection is kept by worktree path and pruned after each scan.
 - **Background photo:** `gui/photo.rs` paints a daily rotating Japan photo (`assets/photos`, same set and rule as Ghostty / Home Files: local-day index in filename order) at opacity 0.12, behind slightly see-through cards. It loads from `$TWIGLY_PHOTOS`, then `Twigly.app/Contents/Resources/photos` (copied by `bundle_macos.sh`), then `assets/photos`. Note: `Color32::from_white_alpha` converts via linear space (~3x stronger), so the tint is built premultiplied by hand.
 
+### 2026-12-20: Liquid Glass look (styling only, same look as Lens)
+- **Window blur:** `macos::install_glass` (called from `update()` until it succeeds) inserts an `NSVisualEffectView`
+  (`.hudWindow`, `.behindWindow`, active, dark) below winit's content view, layer-masked to radius 26, and sets the window
+  non-opaque with a clear background. The GL surface does **not** hide it: no extra fix was needed (checked with the tint
+  dropped to 0.25: the Finder windows behind show as a smooth blur, not sharp text).
+- **Surface:** `theme::panel_fill` (violet-navy `#12102A` at 0.90) → daily photo (unchanged, 0.12) → `panel_edges` (border white 20 %,
+  specular top edge). Radius 26 panel / 20 card / 16 row / 8 badge. Gradients and rings are vertex-coloured meshes (`theme.rs`).
+- **Tokens:** every colour lives in `theme.rs` (no literals in `mod.rs` / `dialogs.rs`). White tints are premultiplied by hand
+  (`white()`, `black()`, `wash()`): both `from_white_alpha` and `from_rgba_unmultiplied` go through linear space and come out much stronger.
+  Accent is now cyan `#7FE0FF`, accent2 violet `#B18CFF`, warning gold `#FFC46B`, danger text `#FFA8A3` (red fill `#B2323A` behind white text).
+- **Contrast test** (`theme::tests`): every text/background pair ≥ 4.5:1 over a pure white and a pure black backdrop. Decisions it forced:
+  active pill gradient is white **30 % → 14 %** (Lens uses 42 % → 20 %, which gives white text only 3.3:1 over a white page);
+  `INFO` is a lighter violet `#CBB4FF` (accent2 itself is 4.46:1 on a card); coloured pills sit on a black 40 % backing; faint text (white 62 %)
+  is not used on selected / hover / badge surfaces (rows use dim, 74 %).
+- **Verified:** `cargo test` (15), `tests/test_twigly_wt.sh` (39), clippy (no new warnings); real app over a white and a dark full-screen window
+  (`~/glass-shots/glass-over-*.png`); harness scenes create / rename / delete / add / log / select / rename-selected / repos.
+- **Not verified:** the `⋯` menus and combo-box popup (no harness scene; they use `Visuals.window_fill` = `POPUP_FILL`), the tray icon,
+  Reduce Transparency, a Retina vs non-Retina display (shots were on the VM's 2x screen), the window shadow after resize.
+
 ## 4. Known Issues & Next Steps
 
 1. **eframe quirk:** eframe always shows the window after the first frame. `mod.rs` re-hides it on frame 2, so there may be a one-frame flash at launch (not observed; the app isn't active at that point).

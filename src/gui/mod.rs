@@ -1857,7 +1857,7 @@ fn paint_logo(ui: &mut Ui) {
     p.line_segment([base, top], s);
     p.line_segment([pos2(c.x - 1.0, c.y + 1.0), pos2(c.x + 5.0, c.y - 4.0)], s);
     p.circle_filled(top, 2.0, ACCENT);
-    p.circle_filled(pos2(c.x + 5.0, c.y - 4.0), 2.0, ACCENT);
+    p.circle_filled(pos2(c.x + 5.0, c.y - 4.0), 2.0, theme::ACCENT2);
 }
 
 fn log_color(line: &OutputLine) -> Color32 {

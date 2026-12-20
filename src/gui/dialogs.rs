@@ -12,6 +12,7 @@ use crate::gui::model::{
     CheckLevel, CheckLine, TaskGroup,
 };
 use crate::gui::theme::{
+    self,
     faint, paint_icon, status_dot, wash, Btn, Icon, Tone, ACCENT, BORDER, BORDER_HI, DANGER, HOVER,
     INFO, POPUP_FILL, RADIUS_BADGE, RADIUS_CARD, RADIUS_ROW, SCRIM, SIZE_BODY, SIZE_SMALL,
     SURFACE_LO, TEXT, TEXT_DIM, TEXT_FAINT, WARN,
@@ -999,7 +1000,7 @@ fn modal(ctx: &egui::Context, id: &str, add: impl FnOnce(&mut Ui)) {
         .inner_margin(Margin::same(22))
         .shadow(ctx.style().visuals.window_shadow);
     let max_h = (ctx.screen_rect().height() - 80.0).max(200.0);
-    egui::Modal::new(Id::new(id))
+    let shown = egui::Modal::new(Id::new(id))
         .backdrop_color(SCRIM)
         .frame(frame)
         .show(ctx, |ui| {
@@ -1014,6 +1015,9 @@ fn modal(ctx: &egui::Context, id: &str, add: impl FnOnce(&mut Ui)) {
                     add(ui);
                 });
         });
+    // Specular top edge on the dialog frame, like the panel's.
+    let r = shown.response.rect;
+    theme::popup_edges(&ctx.layer_painter(shown.response.layer_id), r, RADIUS_CARD);
 }
 
 fn title(ui: &mut Ui, text: &str) {

@@ -32,6 +32,7 @@ Twigly starts hidden in the menu bar. Click the twig icon (or open Twigly from S
 - **Rename / Delete.** Each card has a **Rename** button (or double-click the task name), which renames the branch and folder in every repo. **Delete** is in the card's `⋯` menu; a row's `⋯` menu deletes from one repo only. The delete dialog asks whether to stash or discard uncommitted changes, and whether to delete the branch too. Both dialogs show live checks before you confirm.
 - **Status bar and log.** The bottom bar shows the result of the last action. **Show log** (⌘L) lists the exact `git` commands that ran and their output.
 - **Repositories.** The collapsible section at the bottom shows each repo's main checkout: its branch and whether it has changes.
+- **Look.** The panel is Liquid Glass: a behind-window blur under a violet-navy tint, with a faint daily photo, translucent cards and a cyan accent (same look as Lens). All colours are tokens in `src/gui/theme.rs`; `cargo test` checks every text pair stays at 4.5:1 or better over a white and a black page behind the glass.
 - The panel floats above other windows and stays open when you click elsewhere. It only closes with **Esc**, the **✕** button, **⌘W**, or the menu bar icon.
 - Shortcuts: ⌘N new task · ⌘F search · ⌘R refresh · ⌘L log · Esc close dialog / clear search / hide · ⌘W hide · ⌘Q quit.
 
