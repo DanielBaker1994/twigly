@@ -148,3 +148,59 @@ pub fn install_reopen_handler(ctx: eframe::egui::Context) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn install_reopen_handler(_ctx: eframe::egui::Context) {}
+
+/// Liquid Glass: puts a behind-window blur (`NSVisualEffectView`, `.hudWindow`, `.behindWindow`, active, dark)
+/// under winit's content view, masked to the panel's rounded corners, and makes the window non-opaque with a clear
+/// background so the blur shows through the transparent GL surface. Returns false if the window isn't ready yet.
+/// Call once; `Ok(())` means installed.
+#[cfg(target_os = "macos")]
+pub fn install_glass(handle: &impl raw_window_handle::HasWindowHandle, radius: f64) -> Result<(), String> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{msg_send, MainThreadMarker};
+    use objc2_app_kit::{
+        NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSColor, NSView,
+        NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+        NSWindowOrderingMode,
+    };
+    use raw_window_handle::RawWindowHandle;
+
+    let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
+    let raw = handle.window_handle().map_err(|e| e.to_string())?.as_raw();
+    let RawWindowHandle::AppKit(h) = raw else {
+        return Err("not an AppKit window".into());
+    };
+    let content: &NSView = unsafe { h.ns_view.cast::<NSView>().as_ref() };
+    let window = content.window().ok_or("content view has no window yet")?;
+    let host = unsafe { content.superview() }.ok_or("content view has no superview")?;
+
+    window.setOpaque(false);
+    window.setBackgroundColor(Some(&NSColor::clearColor()));
+
+    let fx = NSVisualEffectView::new(mtm);
+    fx.setMaterial(NSVisualEffectMaterial::HUDWindow);
+    fx.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+    fx.setState(NSVisualEffectState::Active);
+    unsafe {
+        fx.setAppearance(NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua).as_deref());
+    }
+    fx.setFrame(content.frame());
+    fx.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+    // Rounded corners: the layer clips the blur to the panel shape.
+    fx.setWantsLayer(true);
+    unsafe {
+        let layer: Option<Retained<AnyObject>> = msg_send![&*fx, layer];
+        if let Some(layer) = layer {
+            let _: () = msg_send![&*layer, setCornerRadius: radius];
+            let _: () = msg_send![&*layer, setMasksToBounds: true];
+        }
+    }
+    host.addSubview_positioned_relativeTo(&fx, NSWindowOrderingMode::Below, Some(content));
+    window.invalidateShadow();
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn install_glass(_handle: &impl raw_window_handle::HasWindowHandle, _radius: f64) -> Result<(), String> {
+    Ok(())
+}

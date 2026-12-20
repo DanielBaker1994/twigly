@@ -12,8 +12,9 @@ use crate::gui::model::{
     CheckLevel, CheckLine, TaskGroup,
 };
 use crate::gui::theme::{
-    faint, paint_icon, status_dot, Btn, Icon, Tone, ACCENT, BORDER, BORDER_HI, DANGER, INFO,
-    SIZE_BODY, SIZE_SMALL, SURFACE, SURFACE_HI, SURFACE_LO, TEXT, TEXT_DIM, TEXT_FAINT, WARN,
+    faint, paint_icon, status_dot, wash, Btn, Icon, Tone, ACCENT, BORDER, BORDER_HI, DANGER, HOVER,
+    INFO, POPUP_FILL, RADIUS_BADGE, RADIUS_CARD, RADIUS_ROW, SCRIM, SIZE_BODY, SIZE_SMALL,
+    SURFACE_LO, TEXT, TEXT_DIM, TEXT_FAINT, WARN,
 };
 use eframe::egui::{
     self, vec2, Align, Color32, CornerRadius, FontId, Id, Key, Layout, Margin, RichText, Sense,
@@ -869,11 +870,11 @@ impl ResetDlg {
                                         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                                         if is_exact || resp.hovered() {
                                             let fill = if is_exact {
-                                                Color32::from_rgba_unmultiplied(110, 231, 183, 24)
+                                                wash(ACCENT, 34)
                                             } else {
-                                                SURFACE_HI
+                                                HOVER
                                             };
-                                            ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+                                            ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_BADGE), fill);
                                         }
                                         let mut row_ui = ui.new_child(
                                             egui::UiBuilder::new()
@@ -992,14 +993,14 @@ impl ResetDlg {
 fn modal(ctx: &egui::Context, id: &str, add: impl FnOnce(&mut Ui)) {
     let width = (ctx.screen_rect().width() - 48.0).clamp(360.0, 520.0);
     let frame = egui::Frame::NONE
-        .fill(SURFACE)
+        .fill(POPUP_FILL)
         .stroke(Stroke::new(1.0, BORDER_HI))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(20))
+        .corner_radius(CornerRadius::same(RADIUS_CARD))
+        .inner_margin(Margin::same(22))
         .shadow(ctx.style().visuals.window_shadow);
     let max_h = (ctx.screen_rect().height() - 80.0).max(200.0);
     egui::Modal::new(Id::new(id))
-        .backdrop_color(Color32::from_black_alpha(150))
+        .backdrop_color(SCRIM)
         .frame(frame)
         .show(ctx, |ui| {
             ui.set_width(width);
@@ -1040,8 +1041,8 @@ fn inset(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::NONE
         .fill(SURFACE_LO)
         .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 8))
+        .corner_radius(CornerRadius::same(RADIUS_ROW))
+        .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui);
@@ -1143,9 +1144,9 @@ fn failure_box(ui: &mut Ui, failure: &Option<Vec<CheckLine>>) {
     let Some(lines) = failure else { return };
     ui.add_space(8.0);
     egui::Frame::NONE
-        .fill(Color32::from_rgba_unmultiplied(244, 112, 112, 20))
-        .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 112, 112, 90)))
-        .corner_radius(CornerRadius::same(8))
+        .fill(wash(DANGER, 24))
+        .stroke(Stroke::new(1.0, wash(DANGER, 90)))
+        .corner_radius(CornerRadius::same(RADIUS_ROW))
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

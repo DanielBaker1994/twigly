@@ -21,9 +21,9 @@ use crate::gui::model::{
     TaskGroup,
 };
 use crate::gui::theme::{
-    dim, faint, hairline, icon_button, paint_icon, pill, status_dot, Btn, Icon, Tone, ACCENT,
-    BG, BORDER, BORDER_HI, DANGER, INFO, SIZE_BODY, SIZE_SMALL, SIZE_TASK, SURFACE, SURFACE_HI,
-    SURFACE_LO, TEXT, TEXT_DIM, TEXT_FAINT, WARN,
+    dim, faint, hairline, icon_button, paint_icon, pill, status_dot, Btn, Icon, Tone,
+    wash, ACCENT, CONTROL_EDGE, DANGER, HOVER, INFO, RADIUS_BADGE, RADIUS_PANEL, RADIUS_ROW,
+    SIZE_BODY, SIZE_SMALL, SIZE_TASK, TEXT, TEXT_DIM, TEXT_FAINT, WARN,
 };
 use crate::gui::tray::{TrayAction, TrayHandle};
 use eframe::egui::{
@@ -37,7 +37,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const MENU_W: f32 = 26.0 + 8.0 + 2.0;
-const WINDOW_RADIUS: u8 = 12;
+const WINDOW_RADIUS: u8 = RADIUS_PANEL;
 /// Minimum time between automatic focus/show refreshes so switching windows
 /// doesn't keep the header spinner running constantly.
 const AUTO_SCAN_COOLDOWN: Duration = Duration::from_secs(120);
@@ -136,6 +136,7 @@ struct TaskRefreshMsg {
 
 struct TwiglyApp {
     window_visible: bool,
+    glass_installed: bool,
     was_focused: bool,
     tray: Option<TrayHandle>,
     config_state: ConfigState,
@@ -195,6 +196,7 @@ impl TwiglyApp {
 
         let mut app = Self {
             window_visible: start_visible,
+            glass_installed: false,
             was_focused: false,
             tray,
             config_state,
@@ -788,10 +790,10 @@ impl TwiglyApp {
             let controls_w = 250.0;
             let search_w = (ui.available_width() - controls_w).max(160.0);
             egui::Frame::NONE
-                .fill(SURFACE_LO)
-                .stroke(Stroke::new(1.0, BORDER))
-                .corner_radius(CornerRadius::same(7))
-                .inner_margin(Margin::symmetric(8, 4))
+                .fill(theme::SURFACE_LO)
+                .stroke(Stroke::new(1.0, theme::BORDER))
+                .corner_radius(CornerRadius::same(RADIUS_ROW))
+                .inner_margin(Margin::symmetric(12, 4))
                 .show(ui, |ui| {
                     ui.set_width(search_w - 18.0);
                     ui.horizontal(|ui| {
@@ -929,7 +931,7 @@ impl TwiglyApp {
             .map(|c| pretty_path(&c.expanded_worktree_base()))
             .unwrap_or_else(|| "~/jira".into());
         ui.add_space(24.0);
-        card_frame().show(ui, |ui| {
+        glass_card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.vertical_centered(|ui| {
                 ui.add_space(10.0);
@@ -970,7 +972,7 @@ impl TwiglyApp {
         }
         ui.add_space(4.0);
         let col = repo_col_width(ui, &self.snapshots);
-        card_frame().show(ui, |ui| {
+        glass_card(ui, |ui| {
             ui.set_width(ui.available_width());
             for (i, snap) in self.snapshots.iter().enumerate() {
                 if i > 0 {
@@ -1054,7 +1056,7 @@ impl TwiglyApp {
             ),
         };
         ui.add_space(24.0);
-        card_frame().show(ui, |ui| {
+        glass_card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(title).size(SIZE_TASK).color(tone));
             ui.add_space(6.0);
@@ -1139,10 +1141,10 @@ impl TwiglyApp {
             });
         });
         egui::Frame::NONE
-            .fill(SURFACE_LO)
-            .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(CornerRadius::same(7))
-            .inner_margin(Margin::same(8))
+            .fill(theme::SURFACE_LO)
+            .stroke(Stroke::new(1.0, theme::BORDER))
+            .corner_radius(CornerRadius::same(RADIUS_ROW))
+            .inner_margin(Margin::same(10))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("log_scroll")
@@ -1271,7 +1273,15 @@ impl eframe::App for TwiglyApp {
         [0.0, 0.0, 0.0, 0.0]
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // Behind-window blur under the (transparent) GL surface. Retried each frame until the NSWindow exists.
+        if !self.glass_installed && self.frame_count < 120 {
+            match macos::install_glass(frame, WINDOW_RADIUS as f64) {
+                Ok(()) => self.glass_installed = true,
+                Err(e) if self.frame_count == 119 => eprintln!("[twigly] glass blur not installed: {e}"),
+                Err(_) => {}
+            }
+        }
         // eframe always shows the window after painting the first frame,
         // ignoring `with_visible(false)`; re-hide it when we start in the menu bar.
         self.frame_count += 1;
@@ -1286,18 +1296,13 @@ impl eframe::App for TwiglyApp {
         self.run_screenshot_scene(ctx);
         let mut intents = self.handle_shortcuts(ctx);
 
-        // Rounded window body (the native window itself is transparent).
+        // Glass panel: the native window is transparent with a behind-window blur (macos::install_glass);
+        // here: violet-navy tint, today's photo (faint), then border + specular top edge.
         let screen = ctx.screen_rect();
         let bg = ctx.layer_painter(egui::LayerId::background());
-        bg.rect_filled(screen.shrink(0.5), CornerRadius::same(WINDOW_RADIUS), BG);
-        // Today's Japan photo, faint, behind everything (cards are slightly see-through).
-        self.photo.paint(ctx, &bg, screen.shrink(1.0), WINDOW_RADIUS);
-        bg.rect_stroke(
-            screen.shrink(0.5),
-            CornerRadius::same(WINDOW_RADIUS),
-            Stroke::new(1.0, BORDER_HI),
-            egui::StrokeKind::Inside,
-        );
+        theme::panel_fill(&bg, screen);
+        self.photo.paint(ctx, &bg, screen, WINDOW_RADIUS);
+        theme::panel_edges(&bg, screen);
 
         egui::TopBottomPanel::top("header")
             .frame(egui::Frame::NONE.inner_margin(Margin {
@@ -1415,7 +1420,7 @@ fn task_card(
         .filter(|m| selectable && selected.contains(&m.path))
         .collect();
     let partial = !ticked.is_empty() && ticked.len() < task.members.len();
-    card_frame().show(ui, |ui| {
+    glass_card(ui, |ui| {
         ui.set_width(ui.available_width());
 
         // Title row
@@ -1545,7 +1550,7 @@ fn task_card(
                 }
                 status_dot(ui, TEXT_FAINT, true);
                 fixed_col(ui, col, |ui| {
-                    ui.add(egui::Label::new(RichText::new(repo).color(TEXT_FAINT)).truncate());
+                    ui.add(egui::Label::new(RichText::new(repo).color(TEXT_DIM)).truncate());
                 });
                 ui.label(faint("no worktree for this task"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1576,13 +1581,13 @@ fn tick_box(ui: &mut Ui, on: bool, tooltip: &str) -> bool {
     let r = Rect::from_center_size(rect.center(), vec2(14.0, 14.0));
     let p = ui.painter();
     if on {
-        p.rect_filled(r, CornerRadius::same(4), ACCENT);
+        p.rect_filled(r, CornerRadius::same(5), ACCENT);
         let ink = Stroke::new(1.8, theme::ACCENT_INK);
         p.line_segment([r.left_center() + vec2(3.0, 0.5), r.center_bottom() + vec2(-1.0, -3.5)], ink);
         p.line_segment([r.center_bottom() + vec2(-1.0, -3.5), r.right_top() + vec2(-3.0, 3.5)], ink);
     } else {
-        let color = if resp.hovered() { TEXT_DIM } else { BORDER_HI };
-        p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.2, color), egui::StrokeKind::Inside);
+        let color = if resp.hovered() { TEXT_DIM } else { CONTROL_EDGE };
+        p.rect_stroke(r, CornerRadius::same(5), Stroke::new(1.2, color), egui::StrokeKind::Inside);
     }
     resp.clicked()
 }
@@ -1595,7 +1600,7 @@ fn member_row(
     tick: Option<bool>,
     out: &mut Vec<Intent>,
 ) {
-    row(ui, |ui| {
+    row_sel(ui, tick == Some(true), |ui| {
         if let Some(on) = tick {
             let tip = if on { "Untick" } else { "Tick to rename only some repos" };
             if tick_box(ui, on, tip) {
@@ -1624,7 +1629,7 @@ fn member_row(
             ui.label(RichText::new(ahead_phrase(m)).size(SIZE_SMALL).color(TEXT));
         }
         if ahead > 0 && changes.is_some() {
-            ui.label(faint("·"));
+            ui.label(dim("·"));
         }
         match &changes {
             Some(s) => {
@@ -1632,7 +1637,7 @@ fn member_row(
             }
             None if ahead == 0 => {
                 let text = if m.ahead_count.is_none() { "clean" } else { "no changes yet" };
-                ui.label(faint(text));
+                ui.label(dim(text));
             }
             None => {}
         }
@@ -1652,7 +1657,7 @@ fn member_row(
         let w = ui.available_width() - MENU_W;
         fixed_col(ui, w.max(0.0), |ui| {
             if ahead > 0 {
-                ui.add(egui::Label::new(faint(&m.last_commit_msg)).truncate())
+                ui.add(egui::Label::new(dim(&m.last_commit_msg)).truncate())
                     .on_hover_text(format!("Last commit, {}", m.relative_time()));
             }
         });
@@ -1720,25 +1725,28 @@ fn worktree_tooltip(m: &WorktreeEntry) -> String {
 // Layout helpers
 // ---------------------------------------------------------------------------
 
-fn card_frame() -> egui::Frame {
-    // Slightly see-through so the background photo shows faintly.
-    egui::Frame::NONE
-        .fill(Color32::from_rgba_unmultiplied(SURFACE.r(), SURFACE.g(), SURFACE.b(), 205))
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(CornerRadius::same(10))
+/// A white-alpha glass card (radius 20): translucent fill, hairline border, faint top catch-light.
+fn glass_card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    let out = egui::Frame::NONE
+        .fill(theme::SURFACE)
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(Margin {
-            left: 14,
-            right: 10,
-            top: 12,
-            bottom: 10,
+            left: 18,
+            right: 14,
+            top: 14,
+            bottom: 12,
         })
+        .show(ui, add);
+    theme::card_catchlight(ui.painter(), out.response.rect);
+    out
 }
 
 fn banner(ui: &mut Ui, color: Color32, add: impl FnOnce(&mut Ui)) {
     egui::Frame::NONE
-        .fill(Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 18))
-        .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 90)))
-        .corner_radius(CornerRadius::same(8))
+        .fill(wash(color, 22))
+        .stroke(Stroke::new(1.0, wash(color, 90)))
+        .corner_radius(CornerRadius::same(RADIUS_ROW))
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1748,17 +1756,22 @@ fn banner(ui: &mut Ui, color: Color32, add: impl FnOnce(&mut Ui)) {
 
 /// A full-width row with a hover highlight.
 fn row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    row_sel(ui, false, add)
+}
+
+/// A row; `selected` paints the glass selected-row look (white 16 % fill, inner ring, top highlight).
+fn row_sel(ui: &mut Ui, selected: bool, add: impl FnOnce(&mut Ui)) {
     let bg = ui.painter().add(Shape::Noop);
     let resp = ui.horizontal(|ui| {
         ui.set_min_height(28.0);
         add(ui);
     });
     let rect = resp.response.rect.expand2(vec2(6.0, 0.0));
-    if ui.rect_contains_pointer(rect) {
-        ui.painter().set(
-            bg,
-            Shape::rect_filled(rect, CornerRadius::same(6), SURFACE_HI),
-        );
+    if selected {
+        ui.painter().set(bg, Shape::Vec(theme::selected_row_shapes(rect)));
+    } else if ui.rect_contains_pointer(rect) {
+        ui.painter()
+            .set(bg, Shape::rect_filled(rect, CornerRadius::same(RADIUS_BADGE + 2), HOVER));
     }
 }
 
@@ -1801,32 +1814,31 @@ fn menu_separator(ui: &mut Ui) {
     ui.add_space(3.0);
 }
 
+/// A toggle pill: the glass capsule (white 8 % + border) when off, the bright active pill when on.
 pub(crate) fn chip(ui: &mut Ui, text: &str, on: bool) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(
         text.to_string(),
         FontId::proportional(SIZE_SMALL + 0.5),
         Color32::PLACEHOLDER,
     );
-    let size = vec2(galley.size().x + 22.0, 26.0);
+    let size = vec2(galley.size().x + 26.0, 28.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.hovered();
-    let (fill, stroke, color) = if on {
-        (
-            Color32::from_rgba_unmultiplied(110, 231, 183, 30),
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(110, 231, 183, 120)),
-            ACCENT,
-        )
+    let p = ui.painter();
+    let color = if on {
+        p.extend(theme::pill_on_shapes(rect));
+        TEXT
     } else {
-        (
-            if hovered { SURFACE_HI } else { Color32::TRANSPARENT },
-            Stroke::new(1.0, BORDER),
-            if hovered { TEXT } else { TEXT_DIM },
-        )
+        p.rect(
+            rect,
+            CornerRadius::same(255),
+            if hovered { HOVER } else { theme::PILL_TRACK },
+            Stroke::new(1.0, theme::PILL_BORDER),
+            egui::StrokeKind::Inside,
+        );
+        if hovered { TEXT } else { TEXT_DIM }
     };
-    ui.painter()
-        .rect(rect, CornerRadius::same(255), fill, stroke, egui::StrokeKind::Inside);
-    ui.painter()
-        .galley(rect.center() - galley.size() / 2.0, galley, color);
+    p.galley(rect.center() - galley.size() / 2.0, galley, color);
     resp
 }
 
@@ -1835,8 +1847,8 @@ fn paint_logo(ui: &mut Ui) {
     let p = ui.painter();
     p.rect_filled(
         rect,
-        CornerRadius::same(6),
-        Color32::from_rgba_unmultiplied(110, 231, 183, 26),
+        CornerRadius::same(RADIUS_BADGE),
+        wash(ACCENT, 30),
     );
     let c = rect.center();
     let s = Stroke::new(1.6, ACCENT);
